@@ -52,21 +52,45 @@ set(RT64_SDL_WINDOW_VULKAN ON CACHE BOOL "" FORCE)
 # submodule at configure time unless already applied. See patches/rt64/.
 file(GLOB RT64_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/patches/rt64/*.patch")
 list(SORT RT64_PATCHES)
-# A patch that applies cleanly is applied; one that doesn't is assumed to be
-# applied already (a reverse check can fail once a later patch edits nearby
-# lines). After changing a patch: git -C rt64 checkout -- . and re-run cmake.
+# On a clean submodule every patch must apply, or configure fails. On a
+# modified submodule, a patch that applies is applied; one that doesn't must
+# reverse-apply to count as already applied. A reverse check can fail once a
+# later patch edits nearby lines, so that case only warns.
+# After changing a patch: git -C rt64 checkout -- . and re-run cmake.
+find_package(Git REQUIRED)
+if(NOT EXISTS "${RT64_PATH}/CMakeLists.txt")
+    message(FATAL_ERROR "RT64 submodule is missing. Run: git submodule update --init --recursive")
+endif()
+execute_process(COMMAND "${GIT_EXECUTABLE}" diff --quiet
+    WORKING_DIRECTORY "${RT64_PATH}" RESULT_VARIABLE RT64_DIRTY)
+if(RT64_DIRTY GREATER 1)
+    message(FATAL_ERROR "git diff failed in ${RT64_PATH} (exit ${RT64_DIRTY})")
+endif()
 foreach(RT64_PATCH ${RT64_PATCHES})
-    execute_process(COMMAND git apply --ignore-space-change --check "${RT64_PATCH}"
-        WORKING_DIRECTORY "${RT64_PATH}" RESULT_VARIABLE RT64_PATCH_APPLIES OUTPUT_QUIET ERROR_QUIET)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change --check "${RT64_PATCH}"
+        WORKING_DIRECTORY "${RT64_PATH}" RESULT_VARIABLE RT64_PATCH_APPLIES
+        OUTPUT_QUIET ERROR_VARIABLE RT64_PATCH_ERR)
     if(RT64_PATCH_APPLIES EQUAL 0)
-        execute_process(COMMAND git apply --ignore-space-change "${RT64_PATCH}"
+        execute_process(COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change "${RT64_PATCH}"
             WORKING_DIRECTORY "${RT64_PATH}" RESULT_VARIABLE RT64_PATCH_RESULT)
         if(NOT RT64_PATCH_RESULT EQUAL 0)
             message(FATAL_ERROR "Failed to apply ${RT64_PATCH} to ${RT64_PATH}")
         endif()
         message(STATUS "Applied RT64 patch ${RT64_PATCH}")
+    elseif(RT64_DIRTY EQUAL 0)
+        message(FATAL_ERROR "RT64 patch does not apply to a clean submodule: ${RT64_PATCH}\n"
+            "Check the rt64 submodule is at the commit this repo pins "
+            "(git submodule update --init --recursive).\n${RT64_PATCH_ERR}")
     else()
-        message(STATUS "RT64 patch already applied: ${RT64_PATCH}")
+        execute_process(COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change -R --check "${RT64_PATCH}"
+            WORKING_DIRECTORY "${RT64_PATH}" RESULT_VARIABLE RT64_PATCH_REVERSES OUTPUT_QUIET ERROR_QUIET)
+        if(RT64_PATCH_REVERSES EQUAL 0)
+            message(STATUS "RT64 patch already applied: ${RT64_PATCH}")
+        else()
+            message(WARNING "RT64 patch neither applies nor reverses cleanly; assuming it is "
+                "applied with later edits on top: ${RT64_PATCH}\n"
+                "If the build fails, reset with: git -C rt64 checkout -- . and re-run cmake.")
+        endif()
     endif()
 endforeach()
 

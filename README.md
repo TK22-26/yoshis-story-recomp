@@ -64,7 +64,7 @@ host system (present by default on Ubuntu 24.04+).
 ### 1. Install dependencies
 
 ```bash
-sudo apt install build-essential cmake ninja-build pkg-config python3 \
+sudo apt install build-essential cmake git ninja-build pkg-config python3 \
     libsdl2-dev libvulkan-dev libgtk-3-dev libx11-dev libxkbcommon-dev \
     libwayland-dev
 ```
