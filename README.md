@@ -161,9 +161,10 @@ chmod +x appimage-tools/linuxdeploy appimage-tools/appimagetool
 ### 3. Assemble the AppDir
 
 ```bash
-mkdir -p AppDir/usr/bin
+mkdir -p AppDir/usr/bin AppDir/usr/share/licenses/yoshis-story-recomp
 cp build/yoshis_story_recomp AppDir/usr/bin/
 cp assets/icon.png AppDir/yoshis-story-recomp.png
+cp LICENSE AppDir/usr/share/licenses/yoshis-story-recomp/
 
 cat > AppDir/yoshis-story-recomp.desktop << 'EOF'
 [Desktop Entry]
