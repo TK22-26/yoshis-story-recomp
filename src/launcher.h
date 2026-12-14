@@ -39,7 +39,7 @@ extern YoshiSettings g_settings;
 extern std::filesystem::path g_settings_path;
 
 void settings_load(const std::filesystem::path& path);
-bool settings_save(const std::filesystem::path& path);
+bool settings_save(const std::filesystem::path& path, const YoshiSettings* values = nullptr);
 // Changing MSAA rebuilds GPU resources. Apply it at startup only.
 namespace RT64 { struct Application; }
 void apply_display_settings(RT64::Application* app, bool initialize = false);
@@ -47,7 +47,7 @@ void apply_display_settings(RT64::Application* app, bool initialize = false);
 // YOSHI_CRT / YOSHI_CROP / YOSHI_FULLSCREEN over g_settings.
 void settings_apply_env();
 
-// The game's Vulkan window, created in main(). Used by the overlay for its
+// The game's SDL window, created in main(). Used by the overlay for its
 // fullscreen toggle. Null before window creation and after shutdown.
 extern SDL_Window* g_sdl_window;
 
@@ -72,3 +72,9 @@ void input_select_controller(const std::string& key);
 
 // Apply changes on the SDL event thread after the menu releases its lock.
 void request_window_mode(WindowMode mode);
+
+#ifdef _WIN32
+// The desktop settings view runs on the same thread as SDL's live device.
+const char* input_current_controller_name();
+SDL_GameControllerType input_current_controller_type();
+#endif

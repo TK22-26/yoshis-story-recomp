@@ -14,9 +14,11 @@ void attach(RT64::Application& app);
 // Remove the Inspector before the application tears down.
 void detach(RT64::Application& app);
 
-// Drive the Inspector's ImGui frame. Must be called on the thread that
-// owns updateScreen(), immediately after it returns, every frame.
+#ifndef _WIN32
+// Linux builds the inspector frame after updateScreen(). On Windows the
+// SDL thread draws both settings views from process_actions().
 void draw(RT64::Application& app);
+#endif
 
 // Returns true if the event was consumed and should not reach the game.
 // F1 shows or hides the menu. Esc, Back or Start + Back open settings.

@@ -1,11 +1,19 @@
 #include "rom_setup.h"
 #include "rom_file.h"
+#ifdef _WIN32
+#include "windows/platform.h"
+#else
 #include <nfd.h>
+#endif
 #include "xxHash/xxh3.h"
 #include <string>
 #include <SDL.h>
 
 namespace {
+#ifdef _WIN32
+// Use the owned native picker so it stays with the game and handles UTF-16 paths.
+using platform::select_rom_file;
+#else
 // Use the same native dialog library as RT64. Handle cancellation separately
 // from an initialization or dialog error (e.g. no graphical session).
 bool select_rom_file(SDL_Window* owner, std::filesystem::path& selected, std::string& error) {
@@ -13,11 +21,7 @@ bool select_rom_file(SDL_Window* owner, std::filesystem::path& selected, std::st
         error = "Could not initialize the ROM picker. You can also place your USA ROM in data/yoshis_story.z64.";
         return false;
     }
-#ifdef _WIN32
-    const nfdnfilteritem_t filters[] = {{L"Nintendo 64 ROM", L"z64,n64,v64"}};
-#else
     const nfdnfilteritem_t filters[] = {{"Nintendo 64 ROM", "z64,n64,v64"}};
-#endif
     nfdnchar_t* path = nullptr;
     const auto result = NFD_OpenDialogN(&path, filters, 1, nullptr);
     if (result == NFD_OKAY) {
@@ -31,6 +35,7 @@ bool select_rom_file(SDL_Window* owner, std::filesystem::path& selected, std::st
     if (owner) SDL_RaiseWindow(owner);
     return result == NFD_OKAY;
 }
+#endif
 
 bool valid(const std::vector<uint8_t>& data) {
     return XXH3_64bits(data.data(), data.size()) == rom_file::hash;

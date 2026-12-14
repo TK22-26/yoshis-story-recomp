@@ -16,3 +16,5 @@ imgui.ini
 *.AppImage
 appimage-tools/
 CLAUDE.md
+.deps/
+dist/
