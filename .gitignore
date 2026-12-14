@@ -1,6 +1,8 @@
 build_dbg/
 build/
-*.z64
+*.[zZ]64
+*.[nN]64
+*.[vV]64
 build-n64recomp/
 *.log
 __pycache__/
