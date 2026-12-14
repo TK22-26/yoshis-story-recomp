@@ -138,13 +138,9 @@ target_compile_options(game_funcs PRIVATE
 add_executable(yoshis_story_recomp
     "${CMAKE_CURRENT_SOURCE_DIR}/src/controller_devices.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
-    # Settings window shown before the game (Dear ImGui from RT64, drawn with
-    # SDL_Renderer; RT64 itself only builds the Vulkan backend).
+    # Shared settings, window icon and in-game settings menu.
     "${CMAKE_CURRENT_SOURCE_DIR}/src/launcher.cpp"
-    # In-game settings overlay (ImGui drawn through RT64's Inspector). See
-    # docs/OVERLAY_PLAN.md.
     "${CMAKE_CURRENT_SOURCE_DIR}/src/overlay.cpp"
-    "${RT64_PATH}/src/contrib/imgui/backends/imgui_impl_sdlrenderer2.cpp"
 )
 # librecomp already defines RSPRecomp. Generate the audio code at build time
 # so separate build trees don't share ROM-derived files or stale output.
@@ -225,6 +221,10 @@ if(BUILD_TESTING)
 
     add_executable(texture_bounds_test tests/texture_bounds_test.cpp)
     target_include_directories(texture_bounds_test PRIVATE src)
+
+    add_executable(settings_shortcut_test tests/settings_shortcut_test.cpp)
+    target_include_directories(settings_shortcut_test PRIVATE src)
+    add_test(NAME settings_shortcut COMMAND settings_shortcut_test)
     add_test(NAME texture_bounds COMMAND texture_bounds_test)
 
     add_executable(input_bindings_test tests/input_bindings_test.cpp)

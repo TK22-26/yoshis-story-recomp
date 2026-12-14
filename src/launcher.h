@@ -8,9 +8,9 @@
 // Populate b with the default bindings (WASD + controller Xbox layout).
 void input_bindings_reset_defaults(InputBindings& b);
 
-// Display settings, saved to data/settings.ini. The launcher window edits
-// them before the game starts; YOSHI_* environment variables override them
-// for one run without being saved.
+enum class WindowMode { Windowed, BorderlessWindow, BorderlessFullscreen };
+
+// Saved in data/settings.ini. The in-game menu edits these settings.
 struct YoshiSettings {
     enum Resolution { Native = 0, Window = 1, Manual = 2 };
     int resolution = Window;    // Native 320x240, fit the window, or Manual
@@ -21,11 +21,14 @@ struct YoshiSettings {
     int filter = 2;             // RT64 Filtering: 0 nearest, 1 linear, 2 pixel scaling
     float crt = 0.0f;           // CRT filter strength 0..1
     int crop = 2;               // framebuffer pixels hidden per edge
+    bool borderlessWindow = false;
     bool fullscreen = false;
+    WindowMode window_mode() const {
+        return fullscreen ? WindowMode::BorderlessFullscreen :
+            borderlessWindow ? WindowMode::BorderlessWindow : WindowMode::Windowed;
+    }
     float volume = 1.0f;    // master volume 0..1, applied per-sample before SDL_QueueAudio
     bool muted = false;     // silences output without losing the volume level
-    bool showLauncher = true;
-    int launcherW = 0, launcherH = 0;   // launcher window size last time (0 = default)
     InputBindings bindings;             // keyboard and controller button mappings
     std::string controller;             // empty for automatic selection
 };
@@ -36,12 +39,10 @@ extern YoshiSettings g_settings;
 extern std::filesystem::path g_settings_path;
 
 void settings_load(const std::filesystem::path& path);
-void settings_save(const std::filesystem::path& path);
-// Push g_settings into RT64's live config (resolution, SSAA, MSAA, upscale2D,
-// filter). Called at init and after changes made from the in-game overlay.
-// CRT, crop and fullscreen have their own apply paths; see overlay.cpp.
+bool settings_save(const std::filesystem::path& path);
+// Changing MSAA rebuilds GPU resources. Apply it at startup only.
 namespace RT64 { struct Application; }
-void apply_display_settings(RT64::Application* app);
+void apply_display_settings(RT64::Application* app, bool initialize = false);
 // Apply YOSHI_RES / YOSHI_SSAA / YOSHI_MSAA / YOSHI_UPSCALE2D / YOSHI_FILTER /
 // YOSHI_CRT / YOSHI_CROP / YOSHI_FULLSCREEN over g_settings.
 void settings_apply_env();
@@ -69,5 +70,5 @@ input::ControllerState input_current_controller_state();
 SDL_JoystickID input_current_controller_id();
 void input_select_controller(const std::string& key);
 
-// Show the settings window. Saves on Start. Returns false if the user quit.
-bool run_launcher(const std::filesystem::path& settingsPath);
+// Apply changes on the SDL event thread after the menu releases its lock.
+void request_window_mode(WindowMode mode);
