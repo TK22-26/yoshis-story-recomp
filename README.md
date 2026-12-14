@@ -31,7 +31,7 @@ Uses [N64Recomp](https://github.com/N64Recomp/N64Recomp),
 
 ## Requirements
 
-- A Yoshi's Story (US) ROM: `yoshis_story.z64`
+- A Yoshi's Story (US) ROM (`.z64`, `.n64` or `.v64` for the AppImage, big-endian `.z64` for building from source)
 - A Vulkan-capable GPU and driver
 - Linux (Ubuntu 24.04+ or equivalent; NixOS also supported)
 
@@ -43,12 +43,15 @@ Uses [N64Recomp](https://github.com/N64Recomp/N64Recomp),
 ## Getting started — AppImage (easiest)
 
 Download the AppImage from the [releases page](../../releases), make it
-executable, then set up your files next to it:
+executable and run it. On first launch, choose your unmodified US ROM in
+`.z64`, `.n64` or `.v64` format. The picker verifies the contents and
+saves a big-endian copy in the data folder. You can also place the correct
+`yoshis_story.z64` there yourself to skip the picker.
 
 ```
 yoshis-story-recomp-x86_64.AppImage   ← the download
 data/
-  yoshis_story.z64                     ← your ROM goes here
+  yoshis_story.z64                     ← verified local copy
   saves/                               ← created automatically on first run
 ```
 
@@ -211,7 +214,9 @@ in this order:
 
 1. `YOSHI_DATA_DIR` environment variable, if set
 2. `data/` next to the executable
-3. `../data/` relative to the executable (so `build/` inside the repo works)
+3. An existing `../data/` relative to the executable (for source builds)
+
+If neither directory exists, the game creates `data/` next to the executable.
 
 The executable's real path is used, so symlinks and PATH launches work.
 RT64's own config (`rt64.json`) lives in `~/.config/.yoshis_story_recomp/`.
