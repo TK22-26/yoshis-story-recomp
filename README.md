@@ -102,6 +102,10 @@ cd yoshis-story-recomp
 cp /path/to/yoshis_story.z64 data/
 ```
 
+Alternatively, pass `-DYOSHI_ROM=/path/to/yoshis_story.z64` to CMake for the
+build. CMake generates `aspMain.cpp` and `aspMain.toml` in `build/rsp/`.
+The runtime still looks for the ROM in the data folder.
+
 ### 4. Build and run
 
 ```bash
