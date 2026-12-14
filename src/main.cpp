@@ -38,6 +38,8 @@
 
 #include "overlay.h"
 #include "launcher.h"
+#include "rom_setup.h"
+#include "rom_file.h"
 
 // Pull in the generated section table from N64Recomp
 #include "recomp_overlays.inl"
@@ -1265,7 +1267,7 @@ int main(int argc, char** argv) {
 
     // Register the game
     recomp::register_game(recomp::GameEntry{
-        .rom_hash          = 0xf1d8a6737dda5b82ULL,
+        .rom_hash          = rom_file::hash,
         .internal_name     = "YOSHI'S STORY",
         .display_name      = "Yoshi's Story",
         .game_id           = u8"yoshis_story",
@@ -1287,7 +1289,7 @@ int main(int argc, char** argv) {
 
     // Data folder (ROM at yoshis_story.z64, saves, settings.ini, mods.json):
     //   YOSHI_DATA_DIR if set, else data/ next to the executable (a flat
-    //   portable folder), else ../data from it (this repo's build/ + data/).
+    //   portable folder), or an existing ../data for a source build.
     // The executable's real location comes from /proc/self/exe, so symlinks,
     // PATH lookups and any working directory all resolve the same way.
     std::filesystem::path exe_dir;
@@ -1299,20 +1301,29 @@ int main(int argc, char** argv) {
     std::filesystem::path data_path;
     if (const char* dir = getenv("YOSHI_DATA_DIR"); dir && dir[0]) {
         data_path = dir;
-    } else if (std::filesystem::is_directory(exe_dir / "data")) {
+    } else if (std::filesystem::is_directory(exe_dir / "data") ||
+               !std::filesystem::is_directory(exe_dir / ".." / "data")) {
         data_path = exe_dir / "data";
     } else {
         data_path = exe_dir / ".." / "data";
     }
-    auto config_path = std::filesystem::weakly_canonical(data_path);
-    {
-        std::error_code ec;
-        std::filesystem::create_directories(config_path, ec);
+    std::error_code data_error;
+    std::filesystem::create_directories(data_path, data_error);
+    if (data_error) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Yoshi's Story",
+            "Could not create the data folder. Choose a writable location for the game.", nullptr);
+        SDL_Quit();
+        return 1;
     }
+    auto config_path = std::filesystem::weakly_canonical(data_path);
     fprintf(stderr, "[RECOMP] config_path = %s\n", config_path.c_str()); fflush(stderr);
     fprintf(stderr, "[RECOMP] ROM path = %s (exists=%d)\n",
         (config_path / "yoshis_story.z64").c_str(),
         (int)std::filesystem::exists(config_path / "yoshis_story.z64")); fflush(stderr);
+    if (!ensure_rom(config_path)) {
+        SDL_Quit();
+        return 0;
+    }
     recomp::register_config_path(config_path);
 
     // Display settings: data/settings.ini, edited in the launcher window

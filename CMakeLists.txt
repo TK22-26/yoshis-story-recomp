@@ -227,6 +227,7 @@ target_compile_definitions(yoshis_story_recomp PRIVATE
     # RT64 disables the Vulkan prototypes (loaded dynamically via volk)
     IMGUI_IMPL_VULKAN_NO_PROTOTYPES
 )
+target_sources(yoshis_story_recomp PRIVATE src/rom_file.cpp src/rom_setup.cpp)
 target_compile_options(yoshis_story_recomp PRIVATE -O2)
 # Export symbols (-rdynamic) so backtrace_symbols() can name recompiled
 # game functions in crash and Fault_HungUp reports.
@@ -243,6 +244,7 @@ if(YOSHI_VULKAN_LOADER)
 endif()
 target_link_libraries(yoshis_story_recomp PRIVATE
     game_funcs
+    nfd
     librecomp
     ultramodern
     rt64
@@ -252,6 +254,10 @@ target_link_libraries(yoshis_story_recomp PRIVATE
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(rom_file_test tests/rom_file_test.cpp src/rom_file.cpp)
+    target_include_directories(rom_file_test PRIVATE src)
+    add_test(NAME rom_file COMMAND rom_file_test)
+
     add_executable(texture_bounds_test tests/texture_bounds_test.cpp)
     target_include_directories(texture_bounds_test PRIVATE src)
     add_test(NAME texture_bounds COMMAND texture_bounds_test)
