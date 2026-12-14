@@ -743,10 +743,9 @@ static void update_gfx(void*) {
     // RT64 handles all rendering; we only need to pump SDL events here.
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
-        // Overlay gets first dibs: it opens / closes on ESC / Back and, while
-        // visible, consumes any event the game would react to (acts as pause).
-        if (overlay::handle_event(&e)) continue;
+        // Keep the device list current even during navigation or rebinding.
         input_handle_event(e);
+        if (overlay::handle_event(&e)) continue;
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F9 && !e.key.repeat) {
             g_dl_dump_request = true;
             fprintf(stderr, "[dl] F9: dumping the next display list\n");
@@ -901,46 +900,65 @@ namespace n64btn {
 static std::mutex g_input_mutex;
 static uint16_t g_input_buttons = 0;
 static float g_input_x = 0.0f, g_input_y = 0.0f;
-SDL_GameController* g_controller = nullptr;   // exposed for overlay::draw_controls_tab
+static input::Controllers g_controllers;
 static std::atomic<bool> g_rumble_want{false};
 static bool g_rumble_on = false;
 
-const char* input_current_controller_name() {
-    return g_controller ? SDL_GameControllerName(g_controller) : nullptr;
+// The overlay can be drawn on RT64's thread. Keep opening, closing and
+// polling devices on the SDL thread and only publish snapshots to the UI.
+static std::mutex g_controller_mutex;
+static std::vector<input::ControllerDevice> g_devices;
+static input::ControllerState g_pad;
+static SDL_JoystickID g_selected_id = -1;
+static std::atomic<bool> g_selection_changed{false};
+
+std::vector<input::ControllerDevice> input_controllers() {
+    std::lock_guard lock(g_controller_mutex);
+    return g_devices;
+}
+
+input::ControllerState input_current_controller_state() {
+    std::lock_guard lock(g_controller_mutex);
+    return g_pad;
+}
+
+SDL_JoystickID input_current_controller_id() {
+    std::lock_guard lock(g_controller_mutex);
+    return g_selected_id;
+}
+
+void input_select_controller(const std::string& key) {
+    std::lock_guard lock(g_controller_mutex);
+    g_settings.controller = key;
+    g_selection_changed = true;
 }
 
 static void input_open_controller() {
-    if (g_controller) return;
-    for (int i = 0; i < SDL_NumJoysticks(); i++) {
-        if (SDL_IsGameController(i) && (g_controller = SDL_GameControllerOpen(i))) {
-            fprintf(stderr, "[INPUT] controller: %s\n", SDL_GameControllerName(g_controller));
-            return;
-        }
+    std::string preference;
+    {
+        std::lock_guard lock(g_controller_mutex);
+        preference = g_settings.controller;
     }
+    g_controllers.refresh(preference);
+    std::lock_guard lock(g_controller_mutex);
+    g_devices = g_controllers.devices();
+    g_selected_id = g_controllers.id();
+    g_pad = g_controllers.state();
+    g_rumble_on = false;
 }
 
 static void input_handle_event(const SDL_Event& e) {
-    if (e.type == SDL_CONTROLLERDEVICEADDED) {
-        input_open_controller();
-    } else if (e.type == SDL_CONTROLLERDEVICEREMOVED && g_controller &&
-               e.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_controller))) {
-        SDL_GameControllerClose(g_controller);
-        g_controller = nullptr;
-        g_rumble_on = false;
-        fprintf(stderr, "[INPUT] controller removed\n");
-        input_open_controller();
-    }
-}
-
-// Radial deadzone, rescaled so the stick still reaches full deflection.
-static void apply_deadzone(float& x, float& y, float dz) {
-    float m = sqrtf(x * x + y * y);
-    if (m < dz) { x = y = 0.0f; return; }
-    float k = std::min(1.0f, (m - dz) / (1.0f - dz)) / m;
-    x *= k; y *= k;
+    if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED ||
+        e.type == SDL_CONTROLLERDEVICEREMAPPED) input_open_controller();
 }
 
 static void input_sample() {
+    if (g_selection_changed.exchange(false)) input_open_controller();
+    const auto state = g_controllers.state();
+    {
+        std::lock_guard lock(g_controller_mutex);
+        g_pad = state;
+    }
     using namespace n64btn;
     uint16_t btn = 0;
     float x = 0.0f, y = 0.0f;
@@ -957,7 +975,7 @@ static void input_sample() {
     const InputBindings& ib = g_settings.bindings;
     const Uint8* k = SDL_GetKeyboardState(nullptr);
     // Returns true if the scancode sc is bound and currently pressed.
-    auto kb = [&](int sc) { return sc >= 0 && k[static_cast<SDL_Scancode>(sc)]; };
+    auto kb = [&](int sc) { return sc >= 0 && sc < SDL_NUM_SCANCODES && k[static_cast<SDL_Scancode>(sc)]; };
     auto act = [&](N64Action a) -> const N64Binding& { return ib.actions[int(a)]; };
 
     // Keyboard
@@ -983,38 +1001,12 @@ static void input_sample() {
     if (kb(act(N64Action::StickLeft).key)  || k[SDL_SCANCODE_LEFT])  x -= 1.0f;
     if (x != 0.0f && y != 0.0f) { x *= 0.7071f; y *= 0.7071f; }
 
-    // Game controller: digital buttons read from the binding table;
-    // Z and C-buttons stay axis-driven (right stick / triggers).
-    if (SDL_GameController* c = g_controller) {
-        auto cb = [c](int id) {
-            return id >= 0 && SDL_GameControllerGetButton(
-                c, static_cast<SDL_GameControllerButton>(id)) != 0;
-        };
-        auto ax = [c](SDL_GameControllerAxis id) {
-            return SDL_GameControllerGetAxis(c, id) / 32767.0f;
-        };
-        if (cb(act(N64Action::A).btn))      btn |= A;
-        if (cb(act(N64Action::B).btn))      btn |= B;
-        if (cb(act(N64Action::Start).btn))  btn |= START;
-        if (cb(act(N64Action::L).btn))      btn |= L;
-        if (cb(act(N64Action::R).btn))      btn |= R;
-        if (cb(act(N64Action::DUp).btn))    btn |= DU;
-        if (cb(act(N64Action::DDown).btn))  btn |= DD;
-        if (cb(act(N64Action::DLeft).btn))  btn |= DL;
-        if (cb(act(N64Action::DRight).btn)) btn |= DR;
-        // Axis-driven inputs: always active alongside any custom button binding.
-        if (ax(SDL_CONTROLLER_AXIS_TRIGGERLEFT)  > 0.3f) btn |= Z;
-        if (ax(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 0.3f) btn |= R;
-        float rx = ax(SDL_CONTROLLER_AXIS_RIGHTX), ry = ax(SDL_CONTROLLER_AXIS_RIGHTY);
-        if (ry < -0.5f) btn |= CU;
-        if (ry > 0.5f)  btn |= CD;
-        if (rx < -0.5f) btn |= CL;
-        if (rx > 0.5f)  btn |= CR;
-        float lx = ax(SDL_CONTROLLER_AXIS_LEFTX), ly = -ax(SDL_CONTROLLER_AXIS_LEFTY);
-        if (ib.invert_x) lx = -lx;
-        if (ib.invert_y) ly = -ly;
-        apply_deadzone(lx, ly, ib.deadzone);
-        if (lx != 0.0f || ly != 0.0f) { x = lx; y = ly; }
+    // Every controller action, including triggers and stick directions, uses
+    // the saved binding table. Keyboard input remains available alongside it.
+    if (SDL_GameController* c = g_controllers.get()) {
+        const auto pad = input::sample_controller(ib, state);
+        btn |= pad.buttons;
+        if (pad.x != 0 || pad.y != 0) { x = pad.x; y = pad.y; }
 
         // Rumble requested by the game thread; re-sent every 500 ms while on
         // because SDL rumble expires after the given duration.

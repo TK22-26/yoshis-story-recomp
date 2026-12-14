@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(SDL2 REQUIRED)
+find_package(SDL2 2.24 REQUIRED)  # Device paths and SDL_JoystickAttachVirtualEx
 
 set(N64MR_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../N64ModernRuntime")
 set(RT64_PATH  "${CMAKE_CURRENT_SOURCE_DIR}/rt64")
@@ -136,6 +136,7 @@ target_compile_options(game_funcs PRIVATE
 
 # Main executable
 add_executable(yoshis_story_recomp
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/controller_devices.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
     # Settings window shown before the game (Dear ImGui from RT64, drawn with
     # SDL_Renderer; RT64 itself only builds the Vulkan backend).
@@ -225,4 +226,14 @@ if(BUILD_TESTING)
     add_executable(texture_bounds_test tests/texture_bounds_test.cpp)
     target_include_directories(texture_bounds_test PRIVATE src)
     add_test(NAME texture_bounds COMMAND texture_bounds_test)
+
+    add_executable(input_bindings_test tests/input_bindings_test.cpp)
+    target_include_directories(input_bindings_test PRIVATE src)
+    add_test(NAME input_bindings COMMAND input_bindings_test)
+
+    add_executable(controller_devices_test tests/controller_devices_test.cpp src/controller_devices.cpp)
+    target_compile_definitions(controller_devices_test PRIVATE SDL_MAIN_HANDLED)
+    target_include_directories(controller_devices_test PRIVATE src)
+    target_link_libraries(controller_devices_test PRIVATE SDL2::SDL2)
+    add_test(NAME controller_devices COMMAND controller_devices_test)
 endif()
