@@ -26,7 +26,7 @@ struct YoshiSettings {
     bool muted = false;     // silences output without losing the volume level
     bool showLauncher = true;
     int launcherW = 0, launcherH = 0;   // launcher window size last time (0 = default)
-    InputBindings bindings;             // keyboard, controller buttons and signed axes
+    InputBindings bindings;             // keyboard and controller button mappings
     std::string controller;             // empty for automatic selection
 };
 
