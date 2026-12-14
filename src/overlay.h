@@ -1,6 +1,4 @@
-// In-game settings overlay. See docs/OVERLAY_PLAN.md.
-// Toggle with ESC (keyboard) or Back/Select (controller). While visible,
-// game input is swallowed so the player effectively pauses.
+// In-game menu and controller-accessible settings.
 
 #pragma once
 
@@ -21,10 +19,11 @@ void detach(RT64::Application& app);
 void draw(RT64::Application& app);
 
 // Returns true if the event was consumed and should not reach the game.
-// Toggles visibility on ESC / F1 / Controller Back. Routes other events to
-// the Inspector's ImGui backend when visible.
+// F1 shows or hides the menu. Esc, Back or Start + Back open settings.
 bool handle_event(SDL_Event* event);
 
+// Run queued actions on the SDL thread, outside the inspector lock.
+void process_actions();
 void toggle();
 bool is_visible();
 
