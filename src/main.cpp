@@ -2,7 +2,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <cctype>
-#include <strings.h>
 #include <string>
 #include <vector>
 #include <mutex>
@@ -13,6 +12,7 @@
 #include <memory>
 #include <filesystem>
 #include <csignal>
+#ifndef _WIN32
 #include <execinfo.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -20,10 +20,17 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <pthread.h>
+#endif
 #include <thread>
 #include <chrono>
 
 #include <SDL.h>
+#ifdef _WIN32
+#include <SDL_syswm.h>
+#include <objbase.h> // COM declarations for the DXC headers included by RT64.
+#include "windows/platform.h"
+#include "build_identity.h"
+#endif
 
 #include <span>
 #include "librecomp/game.hpp"
@@ -63,7 +70,7 @@ extern "C" void __d_to_ull_recomp(uint8_t*, recomp_context* ctx) {
     // double → unsigned long long. The 32-bit N64 FP regs ($f12/$f13 hold the
     // double) map to ctx->f12 pair. Reinterpret and convert.
     uint64_t bits = ((uint64_t)ctx->f12.u32l) | ((uint64_t)ctx->f13.u32l << 32);
-    double d; __builtin_memcpy(&d, &bits, 8);
+    double d; std::memcpy(&d, &bits, 8);
     uint64_t r = (uint64_t)d;
     ctx->r2 = (uint32_t)(r >> 32);
     ctx->r3 = (uint32_t)(r & 0xFFFFFFFF);
@@ -198,9 +205,13 @@ extern "C" void yoshi_report_hungup(uint8_t* rdram, recomp_context* ctx) {
             vram_cstr(rdram, (uint32_t)ctx->r4).c_str(), (int32_t)ctx->r5);
     // Recompiled functions are exported (ENABLE_EXPORTS), so this names the
     // game call chain that led here.
+#ifdef _WIN32
+    platform::print_backtrace();
+#else
     void* bt[48];
     int n = backtrace(bt, 48);
     backtrace_symbols_fd(bt, n, fileno(stderr));
+#endif
 
     // castManager.c:161: func_80051194(id) found no loaded cast entry with that id.
     // The hook runs before Fault_HungUp's prologue, so $sp is still
@@ -292,6 +303,7 @@ static RspUcodeFunc* get_rsp_microcode(const OSTask* task) {
 // Wraps RT64::Application as a RendererContext for N64ModernRuntime.
 
 SDL_Window* g_sdl_window = nullptr;   // declared in launcher.h
+static void message_box(const char* msg);
 
 // VI register mirrors — RT64 reads these via Application::Core::decodeVI().
 // We copy from ultramodern's ViRegs each frame before calling updateScreen().
@@ -502,13 +514,17 @@ public:
     std::unique_ptr<RT64::Application> app;
     bool initialized = false;
 
-    RT64RendererContext(uint8_t* rdram, SDL_Window* window) {
+    RT64RendererContext(uint8_t* rdram, ultramodern::renderer::WindowHandle window) {
         setup_result = ultramodern::renderer::SetupResult::Success;
         chosen_api   = ultramodern::renderer::GraphicsApi::Vulkan;
 
         RT64::Application::Core core{};
-        // With RT64_SDL_WINDOW_VULKAN, RenderWindow == SDL_Window*.
+        // Windows uses RT64's native HWND backend. Linux uses SDL Vulkan.
+#ifdef _WIN32
+        core.window          = window.window;
+#else
         core.window          = window;
+#endif
         core.HEADER          = g_rom_header;
         core.RDRAM           = rdram;
         core.DMEM            = g_dmem;
@@ -541,17 +557,38 @@ public:
         RT64::ApplicationConfiguration appCfg{};
         appCfg.appId = "yoshis_story_recomp";
         appCfg.detectDataPath = true;
+#ifdef _WIN32
+        // An explicit profile keeps renderer preferences isolated as well.
+        // Ordinary installs retain the existing LocalAppData configuration.
+        if (const wchar_t* dir = _wgetenv(L"YOSHI_DATA_DIR"); dir && dir[0]) {
+            appCfg.detectDataPath = false;
+            appCfg.dataPath = g_settings_path.parent_path() / "rt64";
+        }
+#endif
         appCfg.useConfigurationFile = true;
 
         app = std::make_unique<RT64::Application>(core, appCfg);
 
-        // setup() initializes Vulkan / the swap chain.  threadId = 0 on Linux.
+        // Pass the ID of the SDL thread that owns the Win32 window.
+#ifdef _WIN32
+        auto result = app->setup(window.thread_id);
+#else
         auto result = app->setup(0);
+#endif
         if (result != RT64::Application::SetupResult::Success) {
             fprintf(stderr, "[RT64] Application::setup() failed: %d\n", (int)result);
+#ifdef _WIN32
+            // A failed preinit throws on the runtime's worker thread. Show
+            // the actionable error once and exit without a second crash dialog.
+            message_box(result == RT64::Application::SetupResult::DynamicLibrariesNotFound
+                ? "Could not load dxil.dll or dxcompiler.dll. Extract the entire ZIP and keep the DLLs next to the executable."
+                : "Could not start the renderer. Check that your graphics driver supports Direct3D 12 or Vulkan.");
+            std::_Exit(EXIT_FAILURE);
+#else
             setup_result = ultramodern::renderer::SetupResult::GraphicsDeviceNotFound;
             app.reset();
             return;
+#endif
         }
         // RT64's S2DEX "framebuffer fast path" (an enhancement, on by default)
         // draws G_BG_1CYC backgrounds as one tile from a tracked framebuffer when
@@ -567,6 +604,17 @@ public:
         app->enhancementConfig.presentation.crtStrength = g_settings.crt;
         app->updateEnhancementConfig();
         apply_display_settings(app.get(), true);
+#ifdef _WIN32
+        // Supply the actual game window instead of relying on RT64's
+        // first-window fallback.
+        app->appWindow->sdlWindow = g_sdl_window;
+        chosen_api = app->chosenGraphicsAPI == RT64::UserConfiguration::GraphicsAPI::D3D12
+            ? ultramodern::renderer::GraphicsApi::D3D12
+            : ultramodern::renderer::GraphicsApi::Vulkan;
+        fprintf(stderr, "[RT64] %s on %s\n",
+            chosen_api == ultramodern::renderer::GraphicsApi::D3D12 ? "D3D12" : "Vulkan",
+            app->device->getDescription().name.c_str());
+#endif
         overlay::attach(*app);
         initialized = true;
         fprintf(stderr, "[RT64] Application initialized\n"); fflush(stderr);
@@ -684,7 +732,10 @@ public:
         } else {
             app->updateScreen();
         }
+#ifndef _WIN32
+        // Windows switches between two ImGui contexts on the SDL thread.
         overlay::draw(*app);
+#endif
     }
 
     void shutdown() override {
@@ -720,12 +771,17 @@ static ultramodern::renderer::WindowHandle create_window(void*) {
         win_w = 320 * scale;
         win_h = 240 * scale;
     }
-    // RT64 manages the Vulkan swap chain directly on the SDL window.
+    // Win32 RT64 uses the native HWND for either API. Asking SDL to load
+    // Vulkan here would also require its loader for Direct3D-only installs.
+    Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE;
+#ifndef _WIN32
+    flags |= SDL_WINDOW_VULKAN;
+#endif
     g_sdl_window = SDL_CreateWindow(
         "Yoshi's Story Recomp",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         win_w, win_h,
-        SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN |
+        flags |
             (g_settings.borderlessWindow ? SDL_WINDOW_BORDERLESS : 0) |
             (g_settings.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)
     );
@@ -734,17 +790,32 @@ static ultramodern::renderer::WindowHandle create_window(void*) {
         exit(1);
     }
     set_window_icon(g_sdl_window);
+#ifdef _WIN32
+    platform::apply_window_chrome(g_sdl_window);
+#endif
     fprintf(stderr, "[RECOMP] SDL window created (driver=%s)\n",
             SDL_GetCurrentVideoDriver()); fflush(stderr);
+#ifdef _WIN32
+    SDL_SysWMinfo info{};
+    SDL_VERSION(&info.version);
+    if (!SDL_GetWindowWMInfo(g_sdl_window, &info)) {
+        message_box(SDL_GetError());
+        std::exit(1);
+    }
+    return {info.info.win.window, GetCurrentThreadId()};
+#else
     return g_sdl_window;
+#endif
 }
 
 static void input_handle_event(const SDL_Event& e);
 static void input_sample();
 
 static void update_gfx(void*) {
+#ifndef _WIN32
     // Window changes and native dialogs belong on the SDL thread.
     overlay::process_actions();
+#endif
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         // Keep the device list current even during navigation or rebinding.
@@ -782,11 +853,15 @@ static void update_gfx(void*) {
                 g_settings.borderlessWindow ? WindowMode::BorderlessWindow : WindowMode::Windowed);
         }
         if (e.type == SDL_QUIT) {
-            // Use _exit to bypass C++ cleanup: ultramodern::quit() → munmap races
-            // with still-running N64 threads. The kernel tears down everything safely.
-            _exit(0);
+            // ultramodern teardown can unmap memory while guest threads are running.
+            std::_Exit(0);
         }
     }
+#ifdef _WIN32
+    // SDL owns the desktop dialog and the game window. Build their frames
+    // after processing input so they share the same pause and device state.
+    overlay::process_actions();
+#else
     // Closing settings must preserve a pause requested by the player.
     const bool paused = game_pause::manual() || overlay::is_visible();
     if (paused != game_pause::is_paused()) {
@@ -794,6 +869,7 @@ static void update_gfx(void*) {
         audio_set_paused(paused);
         fprintf(stderr, "[game] %s\n", paused ? "Paused" : "Resumed");
     }
+#endif
     input_sample();
 }
 
@@ -907,6 +983,17 @@ static input::Controllers g_controllers;
 static std::atomic<bool> g_rumble_want{false};
 static bool g_rumble_on = false;
 
+#ifdef _WIN32
+const char* input_current_controller_name() {
+    auto* c = g_controllers.get();
+    return c ? SDL_GameControllerName(c) : nullptr;
+}
+
+SDL_GameControllerType input_current_controller_type() {
+    return g_controllers.get() ? SDL_GameControllerGetType(g_controllers.get()) : SDL_CONTROLLER_TYPE_UNKNOWN;
+}
+
+#endif
 // The overlay can be drawn on RT64's thread. Keep opening, closing and
 // polling devices on the SDL thread and only publish snapshots to the UI.
 static std::mutex g_controller_mutex;
@@ -1078,6 +1165,7 @@ static void on_init(uint8_t* rdram, recomp_context* ctx) {
     constexpr uint32_t bss_size  = 0x05DFF0;
     memset(rdram + rdram_off(bss_start), 0, bss_size);
 
+#ifndef _WIN32
     // librecomp reserves 4 GB of address space but only makes the first 512 MB readable/writable.
     // N64 hardware registers (SP DMEM/IMEM, VI, AI, …) live at 0xA4xxxxxx → rdram+0x24000000.
     // The ROM cartridge is at physical 0x10000000 (kseg1: 0xB0000000) → rdram+0x30000000.
@@ -1108,6 +1196,11 @@ static void on_init(uint8_t* rdram, recomp_context* ctx) {
         fprintf(stderr, "[RECOMP] kseg1 alias of 8 MB RDRAM: %s (errno=%d)\n", ok ? "OK" : "FAILED", errno);
         fflush(stderr);
     }
+
+#else
+    // The Windows allocator establishes both shared views before startup.
+    fprintf(stderr, "[RECOMP] kseg1 alias of 8 MB RDRAM: OK (Windows shared views)\n");
+#endif
 
     // Boot-state anti-piracy check. Idle_ThreadEntry reads the first word of
     // RSP DMEM (0xA4000000) and IMEM (0xA4001000), which IPL3 leaves holding
@@ -1164,6 +1257,7 @@ static void message_box(const char* msg) {
 
 // ---- Main ------------------------------------------------------------
 
+#ifndef _WIN32
 static void crash_handler(int sig, siginfo_t* si, void*) {
     void* bt[64];
     int n = backtrace(bt, 64);
@@ -1212,8 +1306,29 @@ static void crash_handler(int sig, siginfo_t* si, void*) {
 
 // Exported for overlay.cpp's Restart button so it can execvp our own binary.
 char* yoshi_argv0 = nullptr;
+#else
+static LONG WINAPI crash_handler(EXCEPTION_POINTERS* info) {
+    fprintf(stderr, "\n[CRASH] Windows exception 0x%08lX at %p\n",
+        info->ExceptionRecord->ExceptionCode, info->ExceptionRecord->ExceptionAddress);
+    fprintf(stderr, "[CRASH] executable base=%p, fault RVA=0x%llX\n", GetModuleHandleW(nullptr),
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress)
+            - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))));
+    platform::print_backtrace();
+    fflush(stderr);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    if (argc == 2 && std::strcmp(argv[1], "--build-info") == 0) {
+        std::printf("{\"source\":\"%s\",\"dirty\":%s}\n",
+            build_identity::source, build_identity::dirty ? "true" : "false");
+        return 0;
+    }
+    SDL_SetMainReady();
+    SetUnhandledExceptionFilter(crash_handler);
+#else
     yoshi_argv0 = argv && argv[0] ? argv[0] : nullptr;
     struct sigaction sa{};
     sa.sa_sigaction = crash_handler;
@@ -1237,13 +1352,14 @@ int main(int argc, char** argv) {
         su.sa_flags = SA_SIGINFO;
         sigaction(SIGUSR1, &su, nullptr);
     }
+#endif
 
     // Watchdog: YOSHI_WATCH_ADDRS=0x800C8900,... logs every change to those
     // RDRAM words (VRAM addresses, e.g. an actor's +0x20 proc). Polling
     // (100us) can miss values that change back within one interval.
     if (getenv("YOSHI_WATCH_ADDRS")) std::thread([]{
-        pthread_setname_np(pthread_self(), "rdram watch");
-        while (!g_rdram) { usleep(1000); }
+        ultramodern::set_native_thread_name("rdram watch");
+        while (!g_rdram) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
         struct Field { std::string name; uint32_t vram; uint32_t last; };
         std::vector<Field> fields;
         if (const char* list = getenv("YOSHI_WATCH_ADDRS")) {
@@ -1271,10 +1387,13 @@ int main(int argc, char** argv) {
                 fflush(stderr);
                 f.last = v;
             }
-            usleep(100);
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
     }).detach();
 
+#ifdef _WIN32
+    SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
+#else
     // RT64 uses Vulkan natively via SDL; no X11/XWayland hint needed.
     // App id for Wayland (and WM class on X11): desktops take the window icon
     // from the matching yoshis-story-recomp.desktop (tools/install_desktop.sh).
@@ -1282,16 +1401,12 @@ int main(int argc, char** argv) {
     SDL_SetHint("SDL_APP_ID", "yoshis-story-recomp");
     SDL_SetHint("SDL_VIDEO_WAYLAND_WMCLASS", "yoshis-story-recomp");
     SDL_SetHint("SDL_VIDEO_X11_WMCLASS", "yoshis-story-recomp");
+#endif
     SDL_SetHint("SDL_APP_NAME", "Yoshi's Story Recomp");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
-
-    // Open audio at the default N64 audio frequency.
-    // The game will call audio_set_frequency() with the real rate shortly after boot;
-    // having the device open early avoids a gap on the first queue_samples call.
-    open_audio_device(g_audio_freq);
 
     // Register the section/overlay table from recomp_overlays.inl
     recomp::overlays::register_overlays(
@@ -1324,16 +1439,26 @@ int main(int argc, char** argv) {
     // Data folder (ROM at yoshis_story.z64, saves, settings.ini, mods.json):
     //   YOSHI_DATA_DIR if set, else data/ next to the executable (a flat
     //   portable folder), or an existing ../data for a source build.
-    // The executable's real location comes from /proc/self/exe, so symlinks,
+    // Resolve the executable with the platform API so symlinks,
     // PATH lookups and any working directory all resolve the same way.
     std::filesystem::path exe_dir;
     {
+#ifdef _WIN32
+        const auto exe = platform::executable_path();
+        exe_dir = exe.empty() ? std::filesystem::absolute(argv[0]).parent_path() : exe.parent_path();
+#else
         std::error_code ec;
         std::filesystem::path exe = std::filesystem::read_symlink("/proc/self/exe", ec);
         exe_dir = ec ? std::filesystem::absolute(argv[0]).parent_path() : exe.parent_path();
+#endif
     }
     std::filesystem::path data_path;
-    if (const char* dir = getenv("YOSHI_DATA_DIR"); dir && dir[0]) {
+#ifdef _WIN32
+    const auto* dir = _wgetenv(L"YOSHI_DATA_DIR");
+#else
+    const auto* dir = getenv("YOSHI_DATA_DIR");
+#endif
+    if (dir && dir[0]) {
         data_path = dir;
     } else if (std::filesystem::is_directory(exe_dir / "data") ||
                !std::filesystem::is_directory(exe_dir / ".." / "data")) {
@@ -1350,9 +1475,14 @@ int main(int argc, char** argv) {
         return 1;
     }
     auto config_path = std::filesystem::weakly_canonical(data_path);
-    fprintf(stderr, "[RECOMP] config_path = %s\n", config_path.c_str()); fflush(stderr);
+#ifdef _WIN32
+    platform::start_log(config_path);
+#endif
+    const auto config_name = config_path.u8string();
+    const auto rom_name = (config_path / "yoshis_story.z64").u8string();
+    fprintf(stderr, "[RECOMP] config_path = %s\n", reinterpret_cast<const char*>(config_name.c_str())); fflush(stderr);
     fprintf(stderr, "[RECOMP] ROM path = %s (exists=%d)\n",
-        (config_path / "yoshis_story.z64").c_str(),
+        reinterpret_cast<const char*>(rom_name.c_str()),
         (int)std::filesystem::exists(config_path / "yoshis_story.z64")); fflush(stderr);
     if (!ensure_rom(config_path)) {
         SDL_Quit();
@@ -1368,6 +1498,8 @@ int main(int argc, char** argv) {
     g_audio_volume.store(std::clamp(g_settings.volume, 0.0f, 1.0f), std::memory_order_release);
     g_audio_muted.store(g_settings.muted, std::memory_order_release);
     settings_apply_env();
+    // Do not open the audio device while waiting for first-run ROM selection.
+    open_audio_device(g_audio_freq);
     input_open_controller();
 
     recomp::Configuration cfg{

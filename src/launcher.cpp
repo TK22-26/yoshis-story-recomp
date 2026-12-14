@@ -8,7 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
-#include <strings.h>
+#include <string_view>
 
 #include <SDL.h>
 #include "icon_data.h"
@@ -60,7 +60,9 @@ void set_window_icon(SDL_Window* window) {
 void settings_load(const std::filesystem::path& path) {
     // Defaults first so missing bind.* keys fall back to standard layout.
     input_bindings_reset_defaults(g_settings.bindings);
+    g_settings.reversed_ab.clear();
 
+    constexpr std::string_view reverse_prefix = "reverse_ab.";
     std::ifstream in(path);
     if (!in) return;
     std::string line;
@@ -87,7 +89,11 @@ void settings_load(const std::filesystem::path& path) {
         else if (key == "borderless_window") s.borderlessWindow = v != 0.0;
         else if (key == "fullscreen") s.fullscreen = v != 0.0;
         else if (key == "controller") s.controller = val;
-        else if (key == "volume") s.volume = std::clamp(float(v), 0.0f, 1.0f);
+        else if (key.starts_with(reverse_prefix) && key.size() > reverse_prefix.size()) {
+            const auto device = key.substr(reverse_prefix.size());
+            if (v != 0.0) s.reversed_ab.insert(device);
+            else s.reversed_ab.erase(device);
+        } else if (key == "volume") s.volume = std::clamp(float(v), 0.0f, 1.0f);
         else if (key == "muted") s.muted = v != 0.0;
         else if (key.rfind("bind.", 0) == 0) {
             const std::string rest = key.substr(5);
@@ -105,13 +111,13 @@ void settings_load(const std::filesystem::path& path) {
     input::normalize_bindings(g_settings.bindings);
 }
 
-bool settings_save(const std::filesystem::path& path) {
+bool settings_save(const std::filesystem::path& path, const YoshiSettings* values) {
     std::ofstream out(path);
     if (!out) {
-        fprintf(stderr, "[settings] could not write %s\n", path.c_str());
+        fprintf(stderr, "[settings] could not write %s\n", reinterpret_cast<const char*>(path.u8string().c_str()));
         return false;
     }
-    const YoshiSettings& s = g_settings;
+    const YoshiSettings& s = values ? *values : g_settings;
     out << "# Yoshi's Story recomp settings.\n"
         << "# resolution: 0 native, 1 fit window, 2 multiplier; upscale2d: 0 original,\n"
         << "# 1 scaled only, 2 all; filter: 0 nearest, 1 linear, 2 pixel scaling.\n"
@@ -128,6 +134,7 @@ bool settings_save(const std::filesystem::path& path) {
         << "controller = " << s.controller << "\n"
         << "volume = " << s.volume << "\n"
         << "muted = " << (s.muted ? 1 : 0) << "\n";
+    for (const auto& key : s.reversed_ab) out << "reverse_ab." << key << " = 1\n";
     // Input bindings
     out << "# Input bindings: SDL scancode, button, axis (-1 = unbound); axis_direction: -1 or 1.\n";
     input::save_bindings(out, s.bindings);
@@ -141,9 +148,9 @@ bool settings_save(const std::filesystem::path& path) {
 void settings_apply_env() {
     YoshiSettings& s = g_settings;
     if (const char* v = getenv("YOSHI_RES")) {
-        if (!strcasecmp(v, "native") || !strcasecmp(v, "original")) {
+        if (!SDL_strcasecmp(v, "native") || !SDL_strcasecmp(v, "original")) {
             s.resolution = YoshiSettings::Native;
-        } else if (!strcasecmp(v, "window") || !strcasecmp(v, "auto")) {
+        } else if (!SDL_strcasecmp(v, "window") || !SDL_strcasecmp(v, "auto")) {
             s.resolution = YoshiSettings::Window;
         } else if (atof(v) > 0.0) {
             s.resolution = YoshiSettings::Manual;
@@ -155,13 +162,13 @@ void settings_apply_env() {
     if (const char* v = getenv("YOSHI_SSAA")) s.ssaa = std::max(1, atoi(v));
     if (const char* v = getenv("YOSHI_MSAA")) s.msaa = atoi(v);
     if (const char* v = getenv("YOSHI_UPSCALE2D")) {
-        if (!strcasecmp(v, "all") || !strcmp(v, "1")) s.upscale2D = 2;
-        else if (!strcasecmp(v, "scaled")) s.upscale2D = 1;
+        if (!SDL_strcasecmp(v, "all") || !strcmp(v, "1")) s.upscale2D = 2;
+        else if (!SDL_strcasecmp(v, "scaled")) s.upscale2D = 1;
         else s.upscale2D = 0;
     }
     if (const char* v = getenv("YOSHI_FILTER")) {
-        if (!strcasecmp(v, "nearest")) s.filter = 0;
-        else if (!strcasecmp(v, "linear")) s.filter = 1;
+        if (!SDL_strcasecmp(v, "nearest")) s.filter = 0;
+        else if (!SDL_strcasecmp(v, "linear")) s.filter = 1;
         else s.filter = 2;
     }
     if (const char* v = getenv("YOSHI_CRT")) s.crt = std::clamp(float(atof(v)), 0.0f, 1.0f);

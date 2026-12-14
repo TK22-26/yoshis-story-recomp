@@ -4,53 +4,43 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(SDL2 2.24 REQUIRED)  # Device paths and SDL_JoystickAttachVirtualEx
+find_package(Threads REQUIRED)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+if(WIN32)
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT MSVC)
+        message(FATAL_ERROR "Use x64 clang-cl with the Windows SDK. See docs/windows.md.")
+    endif()
+    find_package(SDL2 2.26 REQUIRED CONFIG)
+    add_compile_definitions(NOMINMAX SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS)
+else()
+    find_package(SDL2 2.24 REQUIRED)  # Device paths and SDL_JoystickAttachVirtualEx
+endif()
 
-set(N64MR_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../N64ModernRuntime")
+set(N64MR_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../N64ModernRuntime" CACHE PATH "N64ModernRuntime checkout")
+if(NOT EXISTS "${N64MR_PATH}/librecomp/CMakeLists.txt")
+    message(FATAL_ERROR "Set N64MR_PATH to the N64ModernRuntime checkout. See README.md.")
+endif()
 set(RT64_PATH  "${CMAKE_CURRENT_SOURCE_DIR}/rt64")
 
-# Build RT64 as a static library using the SDL/Vulkan window path.
-# RT64 does not use X11 at runtime, but SDL's SDL_syswm.h unconditionally
-# includes X11/Xlib.h (sdl2-compat is built with X11 support enabled).
-# Both libX11 headers (Xlib.h) and xorgproto headers (X11/X.h) are required.
-# Pass them via add_compile_options() before add_subdirectory so RT64 sees them.
-
-# Prefer explicit hints (pass -DX11_INCLUDE_DIR=... and -DXORGPROTO_INCLUDE_DIR=...
-# on the cmake command line if FindX11 can't locate them automatically).
-find_package(X11 QUIET)
-
-# xorgproto provides X11/X.h, which is a separate package from libX11 on NixOS.
-if(NOT XORGPROTO_INCLUDE_DIR)
-    find_path(XORGPROTO_INCLUDE_DIR "X11/X.h"
-        HINTS ${X11_INCLUDE_DIR}
-        PATH_SUFFIXES "include")
+if(NOT WIN32)
+    include(cmake/LinuxX11.cmake)
 endif()
-if(NOT XORGPROTO_INCLUDE_DIR AND EXISTS "/nix/store")
-    # NixOS-specific fallback: glob for the xorgproto package.
-    file(GLOB _xproto_paths "/nix/store/*-xorgproto-*/include")
-    list(GET _xproto_paths 0 XORGPROTO_INCLUDE_DIR)
-endif()
-if(NOT X11_INCLUDE_DIR AND EXISTS "/nix/store")
-    file(GLOB _x11_paths "/nix/store/*-libx11-*-dev/include")
-    list(GET _x11_paths 0 X11_INCLUDE_DIR)
-endif()
-
-# FindX11 can return a list of directories (one per X11 lib on NixOS), so
-# use include_directories() rather than a single -I flag.
-if(X11_INCLUDE_DIR)
-    include_directories(${X11_INCLUDE_DIR})
-endif()
-if(XORGPROTO_INCLUDE_DIR)
-    include_directories(${XORGPROTO_INCLUDE_DIR})
-endif()
-message(STATUS "X11 include: ${X11_INCLUDE_DIR}")
-message(STATUS "xorgproto include: ${XORGPROTO_INCLUDE_DIR}")
 
 set(RT64_STATIC ON CACHE BOOL "" FORCE)
-set(RT64_SDL_WINDOW_VULKAN ON CACHE BOOL "" FORCE)
+if(WIN32)
+    # RT64 needs the native HWND for D3D12. SDL still owns the window and input.
+    set(RT64_SDL_WINDOW_VULKAN OFF CACHE BOOL "" FORCE)
+else()
+    set(RT64_SDL_WINDOW_VULKAN ON CACHE BOOL "" FORCE)
+endif()
 # Local RT64 fixes kept as patches (upstream RT64 lacks them), applied to the
 # submodule at configure time unless already applied. See patches/rt64/.
 file(GLOB RT64_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/patches/rt64/*.patch")
+if(WIN32)
+    list(APPEND RT64_PATCHES
+        "${CMAKE_CURRENT_SOURCE_DIR}/patches/windows/rt64-dlls.patch"
+        "${CMAKE_CURRENT_SOURCE_DIR}/patches/windows/rt64-sdl-target.patch")
+endif()
 list(SORT RT64_PATCHES)
 # On a clean submodule every patch must apply, or configure fails. On a
 # modified submodule, a patch that applies is applied; one that doesn't must
@@ -100,8 +90,8 @@ add_subdirectory("${RT64_PATH}" rt64_build)
 
 add_subdirectory("${N64MR_PATH}/ultramodern" ultramodern_build)
 include(CTest)
-include(cmake/RuntimePause.cmake)
 add_subdirectory("${N64MR_PATH}/librecomp" librecomp_build)
+include(cmake/RuntimePause.cmake)
 
 # Compile the recompiled game functions (C99, one translation unit per file).
 # N64Recomp emits funcs_N.c files; the count scales with recompiled-function
@@ -125,14 +115,16 @@ set_target_properties(game_funcs PROPERTIES INTERPROCEDURAL_OPTIMIZATION FALSE)
 # non-aliasing and may elide a MEM_HU reload after a MEM_W store — silently
 # propagating stale register values across the generated function body
 # (e.g. a1=0x40B9 stored as word, then read back as halfword returning 0).
-target_compile_options(game_funcs PRIVATE
-    $<IF:$<CONFIG:Debug>,-O0,-O2>
-    -fno-strict-aliasing
-    -Wno-unused-variable -Wno-unused-but-set-variable)
-# Prototypes for N64Recomp-ignored functions the generated code calls; see
-# src/ignored_funcs.h. Force-included so regeneration never drops them.
-target_compile_options(game_funcs PRIVATE
-    -include "${CMAKE_CURRENT_SOURCE_DIR}/src/ignored_funcs.h")
+if(MSVC)
+    target_compile_options(game_funcs PRIVATE
+        $<IF:$<CONFIG:Debug>,/Od,/O2> /clang:-fno-strict-aliasing
+        "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/ignored_funcs.h")
+else()
+    target_compile_options(game_funcs PRIVATE
+        $<IF:$<CONFIG:Debug>,-O0,-O2> -fno-strict-aliasing
+        -Wno-unused-variable -Wno-unused-but-set-variable
+        -include "${CMAKE_CURRENT_SOURCE_DIR}/src/ignored_funcs.h")
+endif()
 
 # Main executable
 add_executable(yoshis_story_recomp
@@ -140,11 +132,11 @@ add_executable(yoshis_story_recomp
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
     # Shared settings, window icon and in-game settings menu.
     "${CMAKE_CURRENT_SOURCE_DIR}/src/launcher.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/overlay.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/rom_file.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/rom_setup.cpp"
 )
 # librecomp already defines RSPRecomp. Generate the audio code at build time
 # so separate build trees don't share ROM-derived files or stale output.
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(YOSHI_ROM "${CMAKE_CURRENT_SOURCE_DIR}/data/yoshis_story.z64" CACHE FILEPATH "User-supplied US ROM")
 if(NOT EXISTS "${YOSHI_ROM}")
     message(FATAL_ERROR "Copy your US ROM to data/yoshis_story.z64 or set -DYOSHI_ROM=...")
@@ -159,9 +151,13 @@ add_custom_command(OUTPUT "${ASP_MAIN_CPP}"
     VERBATIM)
 target_sources(yoshis_story_recomp PRIVATE "${ASP_MAIN_CPP}")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|i.86")
-    set_source_files_properties("${ASP_MAIN_CPP}"
-        PROPERTIES COMPILE_OPTIONS "-msse4.1")
+    if(MSVC)
+        set_source_files_properties("${ASP_MAIN_CPP}" PROPERTIES COMPILE_OPTIONS "/clang:-msse4.1")
+    else()
+        set_source_files_properties("${ASP_MAIN_CPP}" PROPERTIES COMPILE_OPTIONS "-msse4.1")
+    endif()
 endif()
+
 target_compile_definitions(yoshis_story_recomp PRIVATE YOSHI_HAVE_ASPMAIN)
 target_include_directories(yoshis_story_recomp PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/recomp_funcs"
@@ -180,8 +176,6 @@ target_include_directories(yoshis_story_recomp PRIVATE
 # Definitions that RT64's CMake sets globally must also apply to our code
 # since we include RT64's headers directly.
 target_compile_definitions(yoshis_story_recomp PRIVATE
-    PLUME_SDL_VULKAN_ENABLED
-    RT64_SDL_WINDOW_VULKAN
     # RT64 uses HLSL_CPU to enable CPU-side HLSL type definitions (interop namespace etc.)
     HLSL_CPU
     # RT64 uses FFX_GCC for the AMD FidelityFX math headers
@@ -189,21 +183,6 @@ target_compile_definitions(yoshis_story_recomp PRIVATE
     # RT64 disables the Vulkan prototypes (loaded dynamically via volk)
     IMGUI_IMPL_VULKAN_NO_PROTOTYPES
 )
-target_sources(yoshis_story_recomp PRIVATE src/rom_file.cpp src/rom_setup.cpp)
-target_compile_options(yoshis_story_recomp PRIVATE -O2)
-# Export symbols (-rdynamic) so backtrace_symbols() can name recompiled
-# game functions in crash and Fault_HungUp reports.
-set_target_properties(yoshis_story_recomp PROPERTIES ENABLE_EXPORTS ON)
-# RT64 dlopen()s the Vulkan loader at runtime (volk) instead of linking it,
-# so put the loader's directory in the executable's RUNPATH: the game then
-# starts outside nix-shell too (desktop entry, file manager). GPU drivers are
-# still found through /run/opengl-driver as usual on NixOS.
-find_library(YOSHI_VULKAN_LOADER NAMES vulkan libvulkan.so.1)
-if(YOSHI_VULKAN_LOADER)
-    get_filename_component(YOSHI_VULKAN_LOADER_DIR "${YOSHI_VULKAN_LOADER}" REALPATH)
-    get_filename_component(YOSHI_VULKAN_LOADER_DIR "${YOSHI_VULKAN_LOADER_DIR}" DIRECTORY)
-    set_property(TARGET yoshis_story_recomp APPEND PROPERTY BUILD_RPATH "${YOSHI_VULKAN_LOADER_DIR}")
-endif()
 target_link_libraries(yoshis_story_recomp PRIVATE
     game_funcs
     nfd
@@ -211,8 +190,28 @@ target_link_libraries(yoshis_story_recomp PRIVATE
     ultramodern
     rt64
     SDL2::SDL2
-    pthread
+    Threads::Threads
 )
+if(WIN32)
+    include(cmake/Windows.cmake)
+else()
+    target_sources(yoshis_story_recomp PRIVATE src/overlay.cpp)
+    target_compile_definitions(yoshis_story_recomp PRIVATE PLUME_SDL_VULKAN_ENABLED RT64_SDL_WINDOW_VULKAN)
+    target_compile_options(yoshis_story_recomp PRIVATE -O2)
+    # Export symbols (-rdynamic) so backtrace_symbols() can name recompiled
+    # game functions in crash and Fault_HungUp reports.
+    set_target_properties(yoshis_story_recomp PROPERTIES ENABLE_EXPORTS ON)
+    # RT64 dlopen()s the Vulkan loader at runtime (volk) instead of linking it,
+    # so put the loader's directory in the executable's RUNPATH: the game then
+    # starts outside nix-shell too (desktop entry, file manager). GPU drivers are
+    # still found through /run/opengl-driver as usual on NixOS.
+    find_library(YOSHI_VULKAN_LOADER NAMES vulkan libvulkan.so.1)
+    if(YOSHI_VULKAN_LOADER)
+        get_filename_component(YOSHI_VULKAN_LOADER_DIR "${YOSHI_VULKAN_LOADER}" REALPATH)
+        get_filename_component(YOSHI_VULKAN_LOADER_DIR "${YOSHI_VULKAN_LOADER_DIR}" DIRECTORY)
+        set_property(TARGET yoshis_story_recomp APPEND PROPERTY BUILD_RPATH "${YOSHI_VULKAN_LOADER_DIR}")
+    endif()
+endif()
 
 if(BUILD_TESTING)
     add_executable(rom_file_test tests/rom_file_test.cpp src/rom_file.cpp)
@@ -221,11 +220,11 @@ if(BUILD_TESTING)
 
     add_executable(texture_bounds_test tests/texture_bounds_test.cpp)
     target_include_directories(texture_bounds_test PRIVATE src)
+    add_test(NAME texture_bounds COMMAND texture_bounds_test)
 
     add_executable(settings_shortcut_test tests/settings_shortcut_test.cpp)
     target_include_directories(settings_shortcut_test PRIVATE src)
     add_test(NAME settings_shortcut COMMAND settings_shortcut_test)
-    add_test(NAME texture_bounds COMMAND texture_bounds_test)
 
     add_executable(input_bindings_test tests/input_bindings_test.cpp)
     target_include_directories(input_bindings_test PRIVATE src)
@@ -235,5 +234,8 @@ if(BUILD_TESTING)
     target_compile_definitions(controller_devices_test PRIVATE SDL_MAIN_HANDLED)
     target_include_directories(controller_devices_test PRIVATE src)
     target_link_libraries(controller_devices_test PRIVATE SDL2::SDL2)
+    if(WIN32)
+        add_dependencies(controller_devices_test yoshi_windows_dlls)
+    endif()
     add_test(NAME controller_devices COMMAND controller_devices_test)
 endif()

@@ -1,0 +1,30 @@
+diff --git a/src/common/rt64_dynamic_libraries.cpp b/src/common/rt64_dynamic_libraries.cpp
+--- a/src/common/rt64_dynamic_libraries.cpp
++++ b/src/common/rt64_dynamic_libraries.cpp
+@@ -35,9 +35,9 @@
+             return false;
+         }
+ 
+-        WCHAR modulePath[FILENAME_MAX];
+-        DWORD modulePathSz = GetModuleFileNameW(moduleHandle, modulePath, sizeof(modulePath));
+-        if ((modulePathSz == 0) || (modulePathSz >= sizeof(modulePath))) {
++        WCHAR modulePath[32768];
++        DWORD modulePathSz = GetModuleFileNameW(moduleHandle, modulePath, ARRAYSIZE(modulePath));
++        if ((modulePathSz == 0) || (modulePathSz >= ARRAYSIZE(modulePath))) {
+             fprintf(stderr, "GetModuleFileNameW failed with error code 0x%lX\n", GetLastError());
+             return false;
+         }
+diff --git a/src/hle/rt64_application.cpp b/src/hle/rt64_application.cpp
+--- a/src/hle/rt64_application.cpp
++++ b/src/hle/rt64_application.cpp
+@@ -89,8 +89,8 @@
+     Application::SetupResult Application::setup(uint32_t threadId) {
+ #   ifdef _WIN64
+         if (!DynamicLibraries::load()) {
+-            fprintf(stderr, "Failed to load dynamic libraries. Make sure the dependencies are next to the Plugin's DLL.\n");
+-            return SetupResult::Success;
++            fprintf(stderr, "Failed to load dynamic libraries. Check the DLLs next to the executable.\n");
++            return SetupResult::DynamicLibrariesNotFound;
+         }
+ #   endif
+ 
