@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cfloat>
 #include <mutex>
 
 #include <unistd.h>   // execvp for the Restart button
@@ -46,6 +47,8 @@ ImFont* g_overlay_font = nullptr;     // bigger font added to the atlas on attac
 enum class CaptureTarget { None, Keyboard, Controller };
 CaptureTarget g_capture_target = CaptureTarget::None;
 int g_capture_action_idx = -1;
+input::AxisCapture g_axis_capture;
+SDL_JoystickID g_navigation_controller = -1;
 // Window size the user last resized the overlay to, in pixels. 0 = use default.
 // Persists for the life of the process; reset at each attach().
 ImVec2 g_overlay_size{0, 0};
@@ -191,7 +194,24 @@ static const char* button_name(int btn) {
         case SDL_CONTROLLER_BUTTON_START:         return "Start";
         case SDL_CONTROLLER_BUTTON_BACK:          return "Back";
         case SDL_CONTROLLER_BUTTON_GUIDE:         return "Guide";
-        default: return "?";
+        default: {
+            const auto* name = SDL_GameControllerGetStringForButton(SDL_GameControllerButton(btn));
+            return name ? name : "?";
+        }
+    }
+}
+
+const char* controller_binding_name(const N64Binding& binding) {
+    if (binding.btn >= 0) return button_name(binding.btn);
+    const bool negative = binding.axis_direction < 0;
+    switch (binding.axis) {
+        case SDL_CONTROLLER_AXIS_LEFTX:        return negative ? "L-stick left" : "L-stick right";
+        case SDL_CONTROLLER_AXIS_LEFTY:        return negative ? "L-stick up" : "L-stick down";
+        case SDL_CONTROLLER_AXIS_RIGHTX:       return negative ? "R-stick left" : "R-stick right";
+        case SDL_CONTROLLER_AXIS_RIGHTY:       return negative ? "R-stick up" : "R-stick down";
+        case SDL_CONTROLLER_AXIS_TRIGGERLEFT:  return "L-trigger";
+        case SDL_CONTROLLER_AXIS_TRIGGERRIGHT: return "R-trigger";
+        default: return "Unbound";
     }
 }
 
@@ -201,29 +221,48 @@ void draw_controls_tab() {
 
     // --- Device ---
     field_label("CONTROLLER");
-    const char* cname = input_current_controller_name();
-    if (cname) {
-        ImGui::TextUnformatted(cname);
-    } else {
-        ImGui::TextDisabled("No controller connected");
+    const auto devices = input_controllers();
+    const auto active = input_current_controller_id();
+    const bool automatic = g_settings.controller.empty();
+    std::string preview = automatic ? "Automatic" : "Waiting for selected device";
+    for (const auto& device : devices) {
+        if (device.id == active) preview = automatic ? "Automatic - " + device.label : device.label;
     }
+    ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize() * 15, 0), ImVec2(FLT_MAX, FLT_MAX));
+    if (ImGui::BeginCombo("##device", preview.c_str())) {
+        if (ImGui::Selectable("Automatic", automatic)) {
+            input_select_controller({});
+            settings_save(g_settings_path);
+        }
+        for (const auto& device : devices) {
+            ImGui::PushID(device.id);
+            if (ImGui::Selectable(device.label.c_str(), g_settings.controller == device.key)) {
+                input_select_controller(device.key);
+                settings_save(g_settings_path);
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    if (active < 0) ImGui::TextDisabled("Keyboard available");
     ImGui::Spacing();
 
     // --- Stick ---
     field_label("DEADZONE");
     ImGui::SliderFloat("##dz", &g_settings.bindings.deadzone, 0.0f, 0.5f, "%.2f");
+    if (ImGui::IsItemDeactivatedAfterEdit()) settings_save(g_settings_path);
     field_desc("Minimum stick deflection registered as movement. Default: 0.15.");
 
     field_label("STICK AXIS");
-    ImGui::Checkbox("Invert horizontal (X)", &g_settings.bindings.invert_x);
+    if (ImGui::Checkbox("Invert horizontal (X)", &g_settings.bindings.invert_x)) settings_save(g_settings_path);
     ImGui::SameLine();
-    ImGui::Checkbox("Invert vertical (Y)", &g_settings.bindings.invert_y);
+    if (ImGui::Checkbox("Invert vertical (Y)", &g_settings.bindings.invert_y)) settings_save(g_settings_path);
     ImGui::Spacing();
 
     // --- Button mapping table ---
     heading("BUTTON MAPPING");
-    field_desc("Click a key or button cell to rebind it. Esc cancels. "
-               "Axis inputs (right stick, triggers) always active alongside any button binding.");
+    field_desc("Choose a cell, then press a key, button or trigger, or move a stick. "
+               "Release held axes first. Esc or Back cancels.");
     ImGui::Spacing();
 
     static const char* const kActionLabels[] = {
@@ -233,43 +272,20 @@ void draw_controls_tab() {
         "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right",
         "Stick Up", "Stick Down", "Stick Left", "Stick Right",
     };
-    // Non-null = axis-driven; show label instead of rebind button.
-    static const char* const kAxisLabels[] = {
-        nullptr,                  // A
-        nullptr,                  // B
-        "L-trigger (axis)",       // Z
-        nullptr,                  // Start
-        nullptr,                  // L
-        nullptr,                  // R
-        "R-stick \xe2\x86\x91",  // CUp
-        "R-stick \xe2\x86\x93",  // CDown
-        "R-stick \xe2\x86\x90",  // CLeft
-        "R-stick \xe2\x86\x92",  // CRight
-        nullptr,                  // DUp
-        nullptr,                  // DDown
-        nullptr,                  // DLeft
-        nullptr,                  // DRight
-        "L-stick \xe2\x86\x91",  // StickUp
-        "L-stick \xe2\x86\x93",  // StickDown
-        "L-stick \xe2\x86\x90",  // StickLeft
-        "L-stick \xe2\x86\x92",  // StickRight
-    };
     static_assert(sizeof(kActionLabels) / sizeof(kActionLabels[0]) ==
                   static_cast<int>(N64Action::Count), "label count mismatch");
-    static_assert(sizeof(kAxisLabels) / sizeof(kAxisLabels[0]) ==
-                  static_cast<int>(N64Action::Count), "axis label count mismatch");
 
     if (ImGui::BeginTable("##bindings", 3,
             ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
             ImGuiTableFlags_SizingStretchSame)) {
-        ImGui::TableSetupColumn("N64 BUTTON", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("N64 BUTTON", ImGuiTableColumnFlags_WidthStretch, 1.3f);
         ImGui::TableSetupColumn("KEYBOARD",   ImGuiTableColumnFlags_WidthStretch, 1.5f);
         ImGui::TableSetupColumn("CONTROLLER", ImGuiTableColumnFlags_WidthStretch, 1.5f);
         ImGui::TableHeadersRow();
 
         for (int i = 0; i < int(N64Action::Count); i++) {
             ImGui::TableNextRow();
-            const float btnW = ImGui::GetContentRegionAvail().x;
+            const float btnW = -FLT_MIN; // Fill each cell, not the whole table.
 
             // Col 0: action name
             ImGui::TableSetColumnIndex(0);
@@ -302,32 +318,19 @@ void draw_controls_tab() {
             // Col 2: controller binding
             ImGui::TableSetColumnIndex(2);
             {
-                const char* axis = kAxisLabels[i];
-                if (axis) {
-                    // Axis-controlled: informational only.
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.65f, 0.70f, 0.78f, 1.0f));
-                    ImGui::TextUnformatted(axis);
-                    ImGui::PopStyleColor();
-                } else {
-                    const int ct = g_settings.bindings.actions[i].btn;
-                    char label[80];
-                    const bool capturing = g_capture_target == CaptureTarget::Controller &&
-                                           g_capture_action_idx == i;
-                    if (capturing) {
-                        snprintf(label, sizeof(label), "Press button...##ct%d", i);
-                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.18f, 0.12f, 1.0f));
-                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.25f, 0.18f, 1.0f));
-                    } else if (ct < 0) {
-                        snprintf(label, sizeof(label), "Unbound##ct%d", i);
-                    } else {
-                        snprintf(label, sizeof(label), "%s##ct%d", button_name(ct), i);
-                    }
-                    if (ImGui::Button(label, ImVec2(btnW, 0))) {
-                        g_capture_action_idx = i;
-                        g_capture_target = CaptureTarget::Controller;
-                    }
-                    if (capturing) ImGui::PopStyleColor(2);
+                const bool capturing = g_capture_target == CaptureTarget::Controller &&
+                                       g_capture_action_idx == i;
+                const auto& binding = g_settings.bindings.actions[i];
+                char label[80];
+                snprintf(label, sizeof(label), "%s##ct%d",
+                         capturing ? "Listening..." : controller_binding_name(binding), i);
+                ImGui::BeginDisabled(active < 0);
+                if (ImGui::Button(label, ImVec2(btnW, 0))) {
+                    g_capture_action_idx = i;
+                    g_capture_target = CaptureTarget::Controller;
+                    g_axis_capture.begin(input_current_controller_state());
                 }
+                ImGui::EndDisabled();
             }
         }
         ImGui::EndTable();
@@ -336,6 +339,7 @@ void draw_controls_tab() {
     ImGui::Spacing();
     if (ImGui::Button("Reset to defaults")) {
         input_bindings_reset_defaults(g_settings.bindings);
+        settings_save(g_settings_path);
         g_capture_target = CaptureTarget::None;
     }
     help_tip("Restore all keyboard and controller bindings to their factory defaults.");
@@ -677,11 +681,9 @@ void draw_overlay_window() {
     if (g_overlay_font != nullptr) ImGui::PushFont(g_overlay_font);
 
     const ImVec2 displaySize = io.DisplaySize;
-    // First open uses ~65% of the display; after that, the user's resize sticks
-    // for the life of the process. Children scroll if the window gets smaller
-    // than their content needs.
-    float w = g_overlay_size.x > 0 ? g_overlay_size.x : displaySize.x * 0.65f;
-    float h = g_overlay_size.y > 0 ? g_overlay_size.y : displaySize.y * 0.65f;
+    // Leave room for all three binding columns at the default window size.
+    float w = g_overlay_size.x > 0 ? g_overlay_size.x : std::min(displaySize.x * 0.94f, ImGui::GetFontSize() * 54.0f);
+    float h = g_overlay_size.y > 0 ? g_overlay_size.y : displaySize.y * 0.86f;
     w = std::min(w, displaySize.x * 0.98f);
     h = std::min(h, displaySize.y * 0.98f);
     ImGui::SetNextWindowPos(ImVec2(displaySize.x * 0.5f, displaySize.y * 0.5f),
@@ -753,7 +755,9 @@ void attach(RT64::Application& app) {
     // enlarge the baked default 13 px bitmap convincingly, so we rasterise a
     // dedicated larger font and PushFont around our drawing.
     ImFontConfig cfg;
-    cfg.SizePixels = 26.0f;
+    int window_width = 0;
+    SDL_GetWindowSize(g_sdl_window, &window_width, nullptr);
+    cfg.SizePixels = std::clamp(window_width / 56.0f, 15.0f, 26.0f);
     cfg.OversampleH = 2;
     cfg.OversampleV = 2;
     g_overlay_font = io.Fonts->AddFontDefault(&cfg);
@@ -781,6 +785,7 @@ void detach(RT64::Application& app) {
 }
 
 void draw(RT64::Application& app) {
+    std::scoped_lock guard(g_attach_mutex);
     if (!g_attached) return;
     if (app.presentQueue == nullptr || app.framebufferGraphicsWorker == nullptr) return;
     std::scoped_lock lock(app.presentQueue->inspectorMutex);
@@ -831,39 +836,45 @@ void cycle_sidebar(int delta) {
 }
 
 bool handle_event(SDL_Event* event) {
-    if (!g_attached || event == nullptr) return false;
+    // Serialize capture state with draw_controls_tab on the graphics thread.
+    std::scoped_lock guard(g_attach_mutex);
+    if (!g_attached || event == nullptr || event->type == SDL_QUIT) return false;
 
-    // Capture mode (DKR-R pattern): intercept the next key/button press to
+    const auto current = input_current_controller_id();
+    auto* pad = SDL_GameControllerFromInstanceID(current);
+    const auto selected = pad && SDL_GameControllerGetAttached(pad) ? current : -1;
+    if (g_navigation_controller != selected) {
+        // An unplugged controller can leave keys held without a final release.
+        g_navigation_controller = selected;
+        if (g_capture_target == CaptureTarget::Controller) g_capture_target = CaptureTarget::None;
+        std::scoped_lock lock(g_app->presentQueue->inspectorMutex);
+        for (int key = ImGuiKey_GamepadStart; key <= ImGuiKey_GamepadRStickDown; ++key)
+            ImGui::GetIO().AddKeyEvent(ImGuiKey(key), false);
+    }
+    if ((event->type == SDL_CONTROLLERBUTTONDOWN || event->type == SDL_CONTROLLERBUTTONUP) &&
+        event->cbutton.which != selected) return true;
+    if (event->type == SDL_CONTROLLERAXISMOTION && event->caxis.which != selected) return true;
+
+    // Capture the next key, button or axis movement from the active device to
     // apply as a new binding. Takes priority over all other event handling so
     // that Esc cancels capture rather than closing the overlay.
     if (g_capture_target != CaptureTarget::None) {
-        if (event->type == SDL_KEYDOWN && !event->key.repeat) {
-            const SDL_Scancode sc = event->key.keysym.scancode;
-            if (sc == SDL_SCANCODE_ESCAPE) {
-                // Esc cancels without assigning
-                g_capture_target = CaptureTarget::None;
-                return true;
-            }
-            if (g_capture_target == CaptureTarget::Keyboard && g_capture_action_idx >= 0) {
-                g_settings.bindings.actions[g_capture_action_idx].key = sc;
-                g_capture_target = CaptureTarget::None;
-            }
-            return true;
-        }
-        if (event->type == SDL_CONTROLLERBUTTONDOWN) {
-            const int btn = event->cbutton.button;
-            // Don't let the user accidentally bind an overlay control button.
-            const bool reserved = btn == SDL_CONTROLLER_BUTTON_BACK ||
-                                  btn == SDL_CONTROLLER_BUTTON_LEFTSHOULDER ||
-                                  btn == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER;
-            if (!reserved && g_capture_target == CaptureTarget::Controller &&
-                g_capture_action_idx >= 0) {
-                g_settings.bindings.actions[g_capture_action_idx].btn = btn;
-            }
+        auto& binding = g_settings.bindings.actions[g_capture_action_idx];
+        if ((event->type == SDL_KEYDOWN && event->key.keysym.scancode == SDL_SCANCODE_ESCAPE) ||
+            (event->type == SDL_CONTROLLERBUTTONDOWN && event->cbutton.button == SDL_CONTROLLER_BUTTON_BACK)) {
             g_capture_target = CaptureTarget::None;
             return true;
         }
-        // Swallow all other events while waiting for a binding press.
+        if (g_capture_target == CaptureTarget::Keyboard && event->type == SDL_KEYDOWN && !event->key.repeat) {
+            binding.key = event->key.keysym.scancode;
+        } else if (g_capture_target == CaptureTarget::Controller && event->type == SDL_CONTROLLERBUTTONDOWN) {
+            binding.bind_button(event->cbutton.button);
+        } else if (g_capture_target != CaptureTarget::Controller || event->type != SDL_CONTROLLERAXISMOTION ||
+                   !g_axis_capture.motion(event->caxis.axis, event->caxis.value / 32767.f, binding)) {
+            return true;
+        }
+        g_capture_target = CaptureTarget::None;
+        settings_save(g_settings_path);
         return true;
     }
 
