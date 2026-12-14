@@ -362,12 +362,15 @@ void draw_audio_tab() {
         audio_set_volume(volPct / 100.0f);
         if (muted) { audio_set_muted(false); muted = false; }
     }
+    if (ImGui::IsItemDeactivatedAfterEdit()) settings_save(g_settings_path);
     ImGui::SameLine();
     if (ImGui::Button(muted ? "Unmute" : "Mute", ImVec2(muteW, 0))) {
         audio_set_muted(!muted);
+        settings_save(g_settings_path);
     }
 
     ImGui::Spacing();
+    field_desc("Ctrl+M toggles mute during play. Pause freezes the game and audio.");
     field_label("ABOUT AUDIO");
     field_desc("Yoshi's Story mixes music, effects and voice together inside "
                "the N64 audio microcode (aspMain) before the samples reach us. "
