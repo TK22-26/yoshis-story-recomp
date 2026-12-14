@@ -31,17 +31,15 @@ Uses [N64Recomp](https://github.com/N64Recomp/N64Recomp),
 
 ## Requirements
 
-- A Yoshi's Story (US) ROM (`.z64`, `.n64` or `.v64` for the AppImage, big-endian `.z64` for building from source)
-- A Vulkan-capable GPU and driver
-- SDL 2.24 or later
-- Linux (Ubuntu 24.04+ or equivalent; NixOS also supported)
+- An unmodified Yoshi's Story (US) ROM. The first-run picker accepts
+  `.z64`, `.n64` and `.v64`. Building from source requires big-endian `.z64`.
+- **Linux** (Ubuntu 24.04+ or equivalent, including NixOS) with a Vulkan
+  driver and SDL 2.24 or later.
+- **Windows x64** with Direct3D 12 or Vulkan. See the
+  [Windows setup and build guide](docs/windows.md) for the portable ZIP,
+  prerequisites and PowerShell commands.
 
-> **Windows:** this repo targets Linux. For a native Windows x64 build
-> (Direct3D 12, ROM picker, controller settings overlay), see
-> [TK22-26's Windows fork](https://github.com/TK22-26/yoshis-story-recomp).
-> It is maintained separately; report Windows issues there.
-
-## Getting started — AppImage (easiest)
+## Getting started — Linux AppImage
 
 Download the AppImage from the [releases page](../../releases), make it
 executable and run it. On first launch, choose your unmodified US ROM in
@@ -87,7 +85,8 @@ git clone --recursive https://github.com/damobeanrod/yoshis-story-recomp
 cd yoshis-story-recomp
 ```
 
-N64ModernRuntime must sit **next to** this repo as a sibling folder:
+The default Linux build uses a sibling N64ModernRuntime checkout. You can also
+pass `-DN64MR_PATH=/path/to/N64ModernRuntime` to CMake.
 
 ```bash
 cd ..

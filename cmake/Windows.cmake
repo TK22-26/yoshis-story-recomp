@@ -70,4 +70,11 @@ if(BUILD_TESTING)
     target_include_directories(windows_memory_test PRIVATE src/windows)
     target_link_libraries(windows_memory_test PRIVATE onecore)
     add_test(NAME windows_rdram_alias COMMAND windows_memory_test)
+    add_test(NAME windows_package COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/windows_package_test.py")
+endif()
+
+option(YOSHI_WINDOWS_PACKAGE "Build a portable Windows ZIP with CPack" OFF)
+if(YOSHI_WINDOWS_PACKAGE)
+    include("${CMAKE_CURRENT_LIST_DIR}/WindowsPackage.cmake")
 endif()
