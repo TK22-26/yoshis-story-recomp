@@ -238,6 +238,13 @@ Open the in-game overlay with **F1** to remap bindings in the Controls tab.
 
 ---
 
+## Pause and audio
+
+Press **Pause** to pause or resume gameplay, timers and sound. Opening settings
+pauses the game too. Closing settings restores your previous pause state.
+Use **Ctrl+M** during play to toggle mute, or adjust master volume in the
+Audio tab. Both volume and mute are saved in `data/settings.ini`.
+
 ## Display settings
 
 A launcher window opens before the game with options for resolution
