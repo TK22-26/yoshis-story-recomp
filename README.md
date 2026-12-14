@@ -33,6 +33,7 @@ Uses [N64Recomp](https://github.com/N64Recomp/N64Recomp),
 
 - A Yoshi's Story (US) ROM (`.z64`, `.n64` or `.v64` for the AppImage, big-endian `.z64` for building from source)
 - A Vulkan-capable GPU and driver
+- SDL 2.24 or later
 - Linux (Ubuntu 24.04+ or equivalent; NixOS also supported)
 
 > **Windows:** this repo targets Linux. For a native Windows x64 build
@@ -229,8 +230,16 @@ RT64's own config (`rt64.json`) lives in `~/.config/.yoshis_story_recomp/`.
 
 ## Controls
 
-Any SDL-supported controller works (hot-plug supported) alongside the
-keyboard simultaneously. Rumble is forwarded to the controller.
+The Controls tab lets you select an SDL controller or leave it on Automatic.
+Automatic keeps the current controller while it is connected. An explicit
+selection waits for that device to reconnect. Keyboard controls remain available.
+Only the selected device controls gameplay, navigation and rumble.
+
+Select a keyboard or controller cell to rebind it. Press a button, pull a
+trigger or move a stick in the desired direction. Let held axes return to
+neutral first. **Esc** or **Back** cancels capture. A new controller binding
+replaces the previous button or axis for that action. Settings are saved
+in `data/settings.ini`.
 
 | N64 | Keyboard | Controller (Xbox layout) |
 | --- | --- | --- |
@@ -239,7 +248,7 @@ keyboard simultaneously. Rumble is forwarded to the controller.
 | B | Left Shift / C | X |
 | Z | Z | Left trigger |
 | Start | Enter | Start |
-| L / R | Q / E | LB / RB (RT = R too) |
+| L / R | Q / E | LB / RB |
 | C buttons | I J K L | Right stick |
 | D-pad | T F G H | D-pad |
 
