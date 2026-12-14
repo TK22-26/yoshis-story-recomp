@@ -99,6 +99,8 @@ configure_file(src/yoshi_texture_bounds.h "${CMAKE_BINARY_DIR}/src/yoshi_texture
 add_subdirectory("${RT64_PATH}" rt64_build)
 
 add_subdirectory("${N64MR_PATH}/ultramodern" ultramodern_build)
+include(CTest)
+include(cmake/RuntimePause.cmake)
 add_subdirectory("${N64MR_PATH}/librecomp" librecomp_build)
 
 # Compile the recompiled game functions (C99, one translation unit per file).
@@ -213,7 +215,6 @@ target_link_libraries(yoshis_story_recomp PRIVATE
     pthread
 )
 
-include(CTest)
 if(BUILD_TESTING)
     add_executable(texture_bounds_test tests/texture_bounds_test.cpp)
     target_include_directories(texture_bounds_test PRIVATE src)

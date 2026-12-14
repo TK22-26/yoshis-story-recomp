@@ -34,9 +34,12 @@
 
 // RT64 renderer — must come after SDL.h so that PLUME_SDL_VULKAN_ENABLED is seen.
 #include "hle/rt64_application.h"
+#include "hle/rt64_state.h"
+#include "hle/rt64_present_queue.h"
 #include "render/rt64_render_target.h"
 
 #include "overlay.h"
+#include "game_pause.h"
 #include "launcher.h"
 
 // Pull in the generated section table from N64Recomp
@@ -664,7 +667,19 @@ public:
             g_vi_yscale   = vi->VI_Y_SCALE_REG;
         }
 
-        app->updateScreen();
+        // Present the completed image again with fresh UI while paused. Do
+        // not replay the display list: repeated alpha blending would change
+        // the frozen picture even though the guest itself has stopped.
+        if (game_pause::is_paused() && app->state->presentId > 0) {
+            auto& queue = *app->presentQueue;
+            queue.waitForPresentId(app->state->presentId);
+            queue.waitForIdle();
+            auto& last = queue.presents[queue.previousWriteCursor()];
+            app->state->advancePresent(last, true);
+            queue.repeatLastPresent();
+        } else {
+            app->updateScreen();
+        }
         overlay::draw(*app);
     }
 
@@ -734,6 +749,17 @@ static void update_gfx(void*) {
             g_dl_dump_request = true;
             fprintf(stderr, "[dl] F9: dumping the next display list\n");
         }
+        if (e.type == SDL_KEYDOWN && !e.key.repeat) {
+            if (e.key.keysym.scancode == SDL_SCANCODE_PAUSE) {
+                game_pause::toggle_manual();
+                continue;
+            }
+            if (e.key.keysym.scancode == SDL_SCANCODE_M && (e.key.keysym.mod & KMOD_CTRL)) {
+                audio_set_muted(!audio_get_muted());
+                settings_save(g_settings_path);
+                continue;
+            }
+        }
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F10 && !e.key.repeat) {
             // Cycle off -> 0.25 -> 0.5 -> 1.0 and remember it in data/settings.ini.
             float& crt = g_settings.crt;
@@ -757,15 +783,27 @@ static void update_gfx(void*) {
             _exit(0);
         }
     }
+    // Closing settings must preserve a pause requested by the player.
+    const bool paused = game_pause::manual() || overlay::is_visible();
+    if (paused != game_pause::is_paused()) {
+        game_pause::set_paused(paused);
+        audio_set_paused(paused);
+        fprintf(stderr, "[game] %s\n", paused ? "Paused" : "Resumed");
+    }
     input_sample();
 }
 
 // ---- Audio output ----------------------------------------------------
 
 SDL_AudioDeviceID g_audio_device = 0;
+static std::mutex g_audio_mutex;
 
 void audio_set_paused(bool paused) {
-    if (g_audio_device != 0) SDL_PauseAudioDevice(g_audio_device, paused ? 1 : 0);
+    std::lock_guard lock(g_audio_mutex);
+    if (g_audio_device != 0) {
+        SDL_PauseAudioDevice(g_audio_device, paused ? 1 : 0);
+        if (paused) SDL_ClearQueuedAudio(g_audio_device);
+    }
 }
 
 // Software master volume, patterned on DKR-R runtime_platform.cpp:g_master_volume.
@@ -788,6 +826,8 @@ static uint32_t g_audio_freq = 32000;
 
 // Open (or reopen) the SDL audio device at the given sample rate.
 static bool open_audio_device(uint32_t freq) {
+    std::lock_guard lock(g_audio_mutex);
+    if (freq == g_audio_freq && g_audio_device != 0) return true;
     if (g_audio_device != 0) {
         SDL_CloseAudioDevice(g_audio_device);
         g_audio_device = 0;
@@ -809,18 +849,19 @@ static bool open_audio_device(uint32_t freq) {
     fprintf(stderr, "[AUDIO] opened device %u: freq=%d fmt=0x%04x ch=%d\n",
             g_audio_device, obtained.freq, obtained.format, obtained.channels);
     fflush(stderr);
-    SDL_PauseAudioDevice(g_audio_device, 0);   // start playing immediately
+    SDL_PauseAudioDevice(g_audio_device, game_pause::is_paused() ? 1 : 0);
     return true;
 }
 
 static void audio_set_frequency(uint32_t freq) {
     if (freq == 0) return;
-    if (freq == g_audio_freq && g_audio_device != 0) return;
     fprintf(stderr, "[AUDIO] set_frequency %u Hz\n", freq); fflush(stderr);
     open_audio_device(freq);
 }
 
 static void audio_queue_samples(int16_t* samples, size_t num_samples) {
+    std::lock_guard lock(g_audio_mutex);
+    if (game_pause::is_paused()) return;
     if (g_audio_device == 0 || samples == nullptr || num_samples == 0) return;
     const float vol = g_audio_muted.load(std::memory_order_relaxed)
                       ? 0.0f
@@ -838,6 +879,7 @@ static void audio_queue_samples(int16_t* samples, size_t num_samples) {
 // Stereo frames still queued for playback (what osAiGetLength reports to the
 // game, so it knows how much more audio to generate) - not the free space.
 static size_t audio_get_frames_remaining() {
+    std::lock_guard lock(g_audio_mutex);
     if (g_audio_device == 0) return 0;
     return SDL_GetQueuedAudioSize(g_audio_device) / (2 * sizeof(int16_t));
 }
@@ -901,11 +943,8 @@ static void input_sample() {
     uint16_t btn = 0;
     float x = 0.0f, y = 0.0f;
 
-    // DKR-R-style "pause": while the overlay is visible, zero the input the
-    // game sees. The game thread, audio and renderer keep running, so there
-    // is no audio/video desync; the character just stops responding. Idle
-    // animations and background music keep playing underneath.
-    if (overlay::is_visible()) {
+    // Suppress gameplay input while the overlay or a manual pause is active.
+    if (overlay::is_visible() || game_pause::is_paused()) {
         std::lock_guard<std::mutex> lock(g_input_mutex);
         g_input_buttons = 0;
         g_input_x = 0.0f;
@@ -1371,8 +1410,9 @@ int main(int argc, char** argv) {
     recomp::start(cfg);
     fprintf(stderr, "[RECOMP] recomp::start returned\n"); fflush(stderr);
 
-    if (g_audio_device != 0) {
-        SDL_CloseAudioDevice(g_audio_device);
+    {
+        std::lock_guard lock(g_audio_mutex);
+        if (g_audio_device != 0) SDL_CloseAudioDevice(g_audio_device);
         g_audio_device = 0;
     }
     SDL_DestroyWindow(g_sdl_window);
