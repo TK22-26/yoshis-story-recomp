@@ -361,11 +361,11 @@ static std::atomic<bool> g_dl_dump_request{false};
 static std::atomic<bool> g_crt_changed{false};
 std::filesystem::path g_settings_path;
 
-// Apply g_settings (data/settings.ini, the launcher, YOSHI_* env overrides)
+// Apply g_settings (data/settings.ini and YOSHI_* environment overrides)
 // to RT64's user configuration. Runs after setup(), which loads RT64's own
 // rt64.json and would overwrite anything set earlier. Also called from the
 // in-game overlay when the user changes a value.
-void apply_display_settings(RT64::Application* app) {
+void apply_display_settings(RT64::Application* app, bool initialize) {
     using UC = RT64::UserConfiguration;
     UC& cfg = app->userConfig;
     const UC::Antialiasing oldAA = cfg.antialiasing;
@@ -376,10 +376,12 @@ void apply_display_settings(RT64::Application* app) {
     cfg.resolutionMultiplier = g_settings.multiplier;
     // Supersampling (render larger, scale down) only applies to a fixed multiplier.
     cfg.downsampleMultiplier = std::max(1, g_settings.ssaa);
-    cfg.antialiasing = g_settings.msaa >= 8 ? UC::Antialiasing::MSAA8X
-                     : g_settings.msaa >= 4 ? UC::Antialiasing::MSAA4X
-                     : g_settings.msaa >= 2 ? UC::Antialiasing::MSAA2X
-                     : UC::Antialiasing::None;
+    if (initialize) {
+        cfg.antialiasing = g_settings.msaa >= 8 ? UC::Antialiasing::MSAA8X
+                        : g_settings.msaa >= 4 ? UC::Antialiasing::MSAA4X
+                        : g_settings.msaa >= 2 ? UC::Antialiasing::MSAA2X
+                        : UC::Antialiasing::None;
+    }
     cfg.upscale2D = UC::Upscale2D(std::clamp(g_settings.upscale2D, 0, 2));
     cfg.filtering = UC::Filtering(std::clamp(g_settings.filter, 0, 2));
     cfg.validate();
@@ -564,7 +566,7 @@ public:
         // grille, strength 0..1 (default off). F10 cycles it while playing.
         app->enhancementConfig.presentation.crtStrength = g_settings.crt;
         app->updateEnhancementConfig();
-        apply_display_settings(app.get());
+        apply_display_settings(app.get(), true);
         overlay::attach(*app);
         initialized = true;
         fprintf(stderr, "[RT64] Application initialized\n"); fflush(stderr);
@@ -724,6 +726,7 @@ static ultramodern::renderer::WindowHandle create_window(void*) {
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         win_w, win_h,
         SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN |
+            (g_settings.borderlessWindow ? SDL_WINDOW_BORDERLESS : 0) |
             (g_settings.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)
     );
     if (!g_sdl_window) {
@@ -740,7 +743,8 @@ static void input_handle_event(const SDL_Event& e);
 static void input_sample();
 
 static void update_gfx(void*) {
-    // RT64 handles all rendering; we only need to pump SDL events here.
+    // Window changes and native dialogs belong on the SDL thread.
+    overlay::process_actions();
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         // Keep the device list current even during navigation or rebinding.
@@ -774,9 +778,8 @@ static void update_gfx(void*) {
             (e.key.keysym.scancode == SDL_SCANCODE_F11 ||
              ((e.key.keysym.scancode == SDL_SCANCODE_RETURN || e.key.keysym.scancode == SDL_SCANCODE_KP_ENTER) &&
               (e.key.keysym.mod & KMOD_ALT)))) {
-            g_settings.fullscreen = !(SDL_GetWindowFlags(g_sdl_window) & SDL_WINDOW_FULLSCREEN);
-            SDL_SetWindowFullscreen(g_sdl_window, g_settings.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
-            settings_save(g_settings_path);
+            request_window_mode(!g_settings.fullscreen ? WindowMode::BorderlessFullscreen :
+                g_settings.borderlessWindow ? WindowMode::BorderlessWindow : WindowMode::Windowed);
         }
         if (e.type == SDL_QUIT) {
             // Use _exit to bypass C++ cleanup: ultramodern::quit() → munmap races
@@ -1357,25 +1360,14 @@ int main(int argc, char** argv) {
     }
     recomp::register_config_path(config_path);
 
-    // Display settings: data/settings.ini, edited in the launcher window
-    // (skipped when "show at startup" is off; YOSHI_LAUNCHER=1 forces it,
-    // YOSHI_LAUNCHER=0 skips it), then YOSHI_* environment overrides.
+    // Load saved settings directly, then apply the one-run overrides.
     g_settings_path = config_path / "settings.ini";
     settings_load(g_settings_path);
     // Seed the audio atomics from the loaded settings so volume is correct
     // before the first sample arrives.
     g_audio_volume.store(std::clamp(g_settings.volume, 0.0f, 1.0f), std::memory_order_release);
     g_audio_muted.store(g_settings.muted, std::memory_order_release);
-    {
-        const char* launcher = getenv("YOSHI_LAUNCHER");
-        const bool show = launcher ? launcher[0] != '0' : g_settings.showLauncher;
-        if (show && !run_launcher(g_settings_path)) {
-            fprintf(stderr, "[RECOMP] quit from the launcher\n");
-            return 0;
-        }
-    }
     settings_apply_env();
-    // The launcher consumed the startup controller-added events.
     input_open_controller();
 
     recomp::Configuration cfg{

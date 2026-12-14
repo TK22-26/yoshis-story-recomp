@@ -252,7 +252,14 @@ in `data/settings.ini`.
 | C buttons | I J K L | Right stick |
 | D-pad | T F G H | D-pad |
 
-Open the in-game overlay with **F1** to remap bindings in the Controls tab.
+Press **Start + Back / Select** in either order to toggle the in-game
+settings. Release both buttons to rearm the shortcut. Start alone still goes
+to the game. You can also press **Esc** or tap **Back / Select**.
+
+Use **LB / RB** or **Page Up / Page Down** to switch between Video, Audio,
+Controls and About. The D-pad or left stick moves between controls, A selects
+and B backs out. The menu bar opens the same pages with a mouse.
+**F1** hides or shows the bar. By default it hides in fullscreen during play.
 
 ---
 
@@ -265,13 +272,10 @@ Audio tab. Both volume and mute are saved in `data/settings.ini`.
 
 ## Display settings
 
-A launcher window opens before the game with options for resolution
-(native 320×240, fit window, or 2×–8×), supersampling, MSAA, 2D
-upscaling, output filter, CRT scanline filter, overscan crop and
-fullscreen. Settings are saved to `data/settings.ini`.
-
-Uncheck "Show this window at startup" to skip it. Use `YOSHI_LAUNCHER=1`
-to force it for one run, `YOSHI_LAUNCHER=0` to skip it.
+The game starts directly. Open **Video → Video settings** to change
+resolution, supersampling, MSAA, 2D upscaling, output filter, CRT, crop and
+window mode. Settings are saved in `data/settings.ini`. MSAA changes take
+effect on the next launch. Older launcher settings are ignored.
 
 In-game: **F11** or **Alt+Enter** toggles fullscreen; **F10** cycles the
 CRT filter (off → 0.25 → 0.5 → 1.0). Both are remembered.
@@ -345,7 +349,7 @@ seams and maintains the
 The port was directed by **damobeanrod** (concept, testing, and engineering
 decisions) and implemented almost entirely by
 **[Claude](https://claude.ai)** (Anthropic's AI assistant), which wrote the
-C++ runtime glue, launcher, in-game overlay, audio, input, RT64 patches,
+C++ runtime glue, original launcher, in-game overlay, audio, input, RT64 patches,
 Python tooling, and CMake build system through an extended interactive
 session.
 

@@ -1,4 +1,4 @@
-// In-game settings overlay. See docs/OVERLAY_PLAN.md for the design.
+// In-game settings and menu bar.
 //
 // Pattern copied from ThatGuyMcd/DKR-R runtime_ui.cpp attach/detach/draw: we
 // construct our own RT64::Inspector, install it in app.presentQueue->inspector,
@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cfloat>
 #include <mutex>
@@ -18,9 +19,7 @@
 
 #include <SDL.h>
 #include "imgui.h"
-// PushItemFlag(ImGuiItemFlags_NoNav, ...) lives in the internal header in
-// ImGui 1.90 (promoted to public later). Used by the sidebar to lock the
-// D-pad / stick to the content panel; see draw_sidebar().
+// PushItemFlag keeps the shoulder-controlled tabs out of the D-pad focus order.
 #include "imgui_internal.h"
 
 #include "hle/rt64_application.h"
@@ -29,6 +28,17 @@
 #include "gui/rt64_inspector.h"
 
 #include "launcher.h"
+#include "settings_shortcut.h"
+
+// Keep the menu usable in builds without the pause or ROM picker modules.
+#if __has_include("game_pause.h")
+#include "game_pause.h"
+#define YOSHI_HAVE_GAME_PAUSE
+#endif
+#if __has_include("rom_setup.h")
+#include "rom_setup.h"
+#define YOSHI_HAVE_ROM_PICKER
+#endif
 
 // Defined in main.cpp; argv[0] of the process so we can execvp ourselves on
 // Restart. Nullable before main() runs.
@@ -53,39 +63,26 @@ SDL_JoystickID g_navigation_controller = -1;
 // Persists for the life of the process; reset at each attach().
 ImVec2 g_overlay_size{0, 0};
 
-// MSAA cannot be changed live: app->updateMultisampling() tears down and
-// recreates GPU resources and crashes mid-frame. We keep the chosen value
-// here, write it to settings.ini, and show a "takes effect next launch"
-// note. g_settings.msaa stays at the booted-with value.
-int g_pending_msaa = -1;   // -1 = unset / matches boot MSAA
+enum class Page { Video, Audio, Controls, About, Count };
+enum class Action { None, Restart, Quit, SelectRom, DataFolder, SaveFolder };
+std::atomic<Action> g_action{Action::None};
+std::atomic<bool> g_menu_open{false};
+int g_menu_visibility = -1; // Automatic until F1 explicitly shows or hides it.
+int g_initial_msaa = 0;
+Page g_page = Page::Video;
+bool g_focus_content = false;
+bool g_save_failed = false;
+bool g_confirm_quit = false;
+bool g_cancel_quit = false;
+input::SettingsShortcut g_shortcut;
+SDL_JoystickID g_shortcut_device = -1;
+std::atomic<bool> g_shortcut_blocks_input{false};
 
-enum class SideItem {
-    Display = 0,
-    Audio,
-    Controls,
-    Saves,
-    TexturePacks,
-    Mods,
-    HudLayout,
-    About,
-    Count
-};
-// Current page shown in the content panel.
-int g_active = int(SideItem::Display);
-// Sidebar cursor for gamepad navigation: 0..Count-1 is a page, Count is
-// RESTART, Count+1 is EXIT. Shoulder buttons cycle this; A activates
-// RESTART/EXIT. Mouse clicks on page buttons also move the cursor so the
-// orange highlight follows. Pattern copied from DKR-R runtime_ui.cpp:9701+.
-int g_sidebar_cursor = 0;
-constexpr int kSlotRestart = int(SideItem::Count);
-constexpr int kSlotExit    = int(SideItem::Count) + 1;
-constexpr int kSidebarSlots = kSlotExit + 1;
-// Request to re-focus the content panel: set on open and after a shoulder
-// cycle. Consumed by the next draw via SetKeyboardFocusHere().
-std::atomic<bool> g_focus_content{false};
-// Deferred action requested by A on RESTART/EXIT: handled on next draw so
-// execvp / exit run outside the SDL event callback.
-std::atomic<int> g_sidebar_action{0};   // 0 none, 1 restart, 2 exit
+void reset_shortcut(SDL_JoystickID device = -1) {
+    g_shortcut.reset();
+    g_shortcut_blocks_input = false;
+    g_shortcut_device = device;
+}
 
 constexpr double kMultipliers[] = { 2, 3, 4, 5, 6, 8, 10 };
 constexpr int kMultiplierCount = int(sizeof(kMultipliers) / sizeof(kMultipliers[0]));
@@ -153,18 +150,17 @@ void help_tip(const char* text) {
 }
 
 void heading(const char* text) {
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.00f, 0.60f, 0.15f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.56f, 0.93f, 0.62f, 1.0f));
     ImGui::TextUnformatted(text);
     ImGui::PopStyleColor();
     ImGui::Separator();
     ImGui::Spacing();
 }
 
-// Field label (uppercase yellow), full-width widget below it, then an optional
-// description line in dim white under the widget. Mimics the DKR-R layout.
+// Labels sit above the corresponding full-width controls.
 void field_label(const char* text) {
     ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.80f, 0.20f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.85f, 0.93f, 0.84f, 1.0f));
     ImGui::TextUnformatted(text);
     ImGui::PopStyleColor();
 }
@@ -385,7 +381,7 @@ void draw_audio_tab() {
 }
 
 void draw_display_tab() {
-    heading("DISPLAY");
+    heading("VIDEO");
     YoshiSettings& s = g_settings;
     YoshiSettings before = s;
 
@@ -416,15 +412,14 @@ void draw_display_tab() {
                "Smooths edges but costs 4x / 9x / 16x the pixels. Fixed resolution only.");
 
     static const char* const msaaNames[] = { "Off", "MSAA 2x", "MSAA 4x", "MSAA 8x" };
-    int msaaPending = (g_pending_msaa < 0 ? s.msaa : g_pending_msaa);
-    int msaaIndex = msaaPending >= 8 ? 3 : msaaPending >= 4 ? 2 : msaaPending >= 2 ? 1 : 0;
+    int msaaIndex = s.msaa >= 8 ? 3 : s.msaa >= 4 ? 2 : s.msaa >= 2 ? 1 : 0;
     field_label("ANTI-ALIASING");
     if (ImGui::Combo("##msaa", &msaaIndex, msaaNames, IM_ARRAYSIZE(msaaNames))) {
-        g_pending_msaa = msaaIndex == 0 ? 0 : (1 << msaaIndex);
+        s.msaa = msaaIndex == 0 ? 0 : (1 << msaaIndex);
     }
     field_desc("Smooths 3D polygon edges. Yoshi is mostly 2D so expect little visible change. "
                "RT64 cannot swap sample counts live, so this takes effect at next launch.");
-    if (g_pending_msaa >= 0 && g_pending_msaa != s.msaa) {
+    if (g_initial_msaa != s.msaa) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.65f, 0.20f, 1.0f));
         ImGui::TextUnformatted("Restart required to apply the new MSAA setting.");
         ImGui::PopStyleColor();
@@ -451,7 +446,9 @@ void draw_display_tab() {
     field_desc("Hides this many framebuffer pixels along each edge, like a TV. 2 is recommended.");
 
     field_label("WINDOW MODE");
-    ImGui::Checkbox("Borderless fullscreen", &s.fullscreen);
+    static const char* const modes[] = { "Windowed", "Borderless window", "Borderless fullscreen" };
+    int mode = int(s.window_mode());
+    if (ImGui::Combo("##mode", &mode, modes, IM_ARRAYSIZE(modes))) request_window_mode(WindowMode(mode));
     field_desc("F11 or Alt+Enter also toggles fullscreen while playing.");
 
     ImGui::PopItemWidth();
@@ -468,18 +465,6 @@ void draw_display_tab() {
         g_app->enhancementConfig.presentation.crtStrength = s.crt;
         g_app->updateEnhancementConfig();
     }
-    if (before.fullscreen != s.fullscreen && g_sdl_window != nullptr) {
-        SDL_SetWindowFullscreen(g_sdl_window, s.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
-    }
-}
-
-void draw_placeholder_tab(const char* label, const char* detail) {
-    heading(label);
-    ImGui::TextDisabled("Coming soon");
-    ImGui::Spacing();
-    ImGui::TextWrapped("%s", detail);
-    ImGui::Spacing();
-    ImGui::TextDisabled("Tracked in docs/OVERLAY_PLAN.md.");
 }
 
 void draw_about_tab() {
@@ -496,10 +481,16 @@ void draw_about_tab() {
     ImGui::BulletText("0001 - S2DEX GBI1 object sprite commands");
     ImGui::BulletText("0003 - CRT filter in VI shader");
     ImGui::BulletText("0004 - S2DEX upscale strip heuristic (local)");
+    ImGui::BulletText("0006 - storybook texture bounds");
     ImGui::Spacing();
 
     heading("In-game shortcuts");
-    ImGui::BulletText("Esc / F1 / Controller Back - toggle this overlay");
+    ImGui::BulletText("Esc / Back / Start + Back - settings");
+    ImGui::BulletText("LB / RB or Page Up / Page Down - switch tabs");
+    ImGui::BulletText("F1 - show or hide the menu bar");
+#ifdef YOSHI_HAVE_GAME_PAUSE
+    ImGui::BulletText("Pause - pause or resume, Ctrl+M - mute or unmute");
+#endif
     ImGui::BulletText("F10 - cycle CRT filter (off / 0.25 / 0.5 / 1.0)");
     ImGui::BulletText("F11 or Alt+Enter - toggle fullscreen");
     ImGui::BulletText("F9 - dump the next display list to stderr");
@@ -545,135 +536,191 @@ void restart_game() {
     _exit(0);
 }
 
-void draw_sidebar(const ImVec2& area) {
-    // Patterned on DKR-R runtime_ui.cpp:9472+: the sidebar child is NavFlattened
-    // and its buttons carry ImGuiItemFlags_NoNav, so the D-pad / stick cannot
-    // move focus into it. Shoulder buttons own this rail (see handle_event).
-    ImGui::BeginChild("##sidebar", area, true,
-        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NavFlattened);
-    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
-
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.80f, 0.20f, 1.0f));
-    ImGui::TextUnformatted("YOSHI'S STORY");
-    ImGui::TextUnformatted("RECOMPILED");
-    ImGui::PopStyleColor();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    static const char* const items[] = {
-        "DISPLAY", "AUDIO", "CONTROLS", "SAVE MANAGER",
-        "TEXTURE PACKS", "MODS / HACKS", "HUD LAYOUT", "ABOUT",
-    };
-    const ImVec4 activeBg      = ImVec4(0.95f, 0.35f, 0.10f, 1.00f);
-    const ImVec4 activeBgHov   = ImVec4(1.00f, 0.42f, 0.15f, 1.00f);
-    const ImVec4 inactiveBg    = ImVec4(0.15f, 0.22f, 0.38f, 1.00f);
-    const ImVec4 inactiveBgHov = ImVec4(0.22f, 0.32f, 0.52f, 1.00f);
-    const ImVec4 restartBg     = ImVec4(0.95f, 0.52f, 0.10f, 1.00f);
-    const ImVec4 restartBgHov  = ImVec4(1.00f, 0.60f, 0.15f, 1.00f);
-    const ImVec4 restartBgHot  = ImVec4(1.00f, 0.72f, 0.20f, 1.00f);
-    const ImVec4 exitBg        = ImVec4(0.90f, 0.20f, 0.12f, 1.00f);
-    const ImVec4 exitBgHov     = ImVec4(1.00f, 0.28f, 0.18f, 1.00f);
-    const ImVec4 exitBgHot     = ImVec4(1.00f, 0.42f, 0.28f, 1.00f);
-
-    const float buttonW = ImGui::GetContentRegionAvail().x;
-    const float buttonH = ImGui::GetFontSize() * 2.1f;
-
-    for (int i = 0; i < int(SideItem::Count); i++) {
-        const bool active = (i == g_active);
-        // The cursor and active page are the same for page slots; mouse click
-        // sets both so the highlight follows a click as well as a shoulder cycle.
-        ImGui::PushStyleColor(ImGuiCol_Button, active ? activeBg : inactiveBg);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? activeBgHov : inactiveBgHov);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, activeBg);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
-        if (ImGui::Button(items[i], ImVec2(buttonW, buttonH))) {
-            g_active = i;
-            g_sidebar_cursor = i;
-            g_focus_content.store(true, std::memory_order_release);
-        }
-        ImGui::PopStyleColor(4);
-        ImGui::Spacing();
-    }
-
-    // Spacer, then Restart + Exit at the bottom, DKR-R style.
-    const float remaining = ImGui::GetContentRegionAvail().y;
-    const float footerH = (buttonH + ImGui::GetStyle().ItemSpacing.y) * 2;
-    if (remaining > footerH) ImGui::Dummy(ImVec2(1, remaining - footerH));
-
-    const bool restartHot = (g_sidebar_cursor == kSlotRestart);
-    ImGui::PushStyleColor(ImGuiCol_Button,        restartHot ? restartBgHot : restartBg);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, restartBgHov);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  restartBg);
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
-    if (ImGui::Button("RESTART", ImVec2(buttonW, buttonH))) {
-        g_sidebar_action.store(1, std::memory_order_release);
-    }
-    ImGui::PopStyleColor(4);
-    ImGui::Spacing();
-
-    const bool exitHot = (g_sidebar_cursor == kSlotExit);
-    ImGui::PushStyleColor(ImGuiCol_Button,        exitHot ? exitBgHot : exitBg);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, exitBgHov);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  exitBg);
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
-    if (ImGui::Button("EXIT", ImVec2(buttonW, buttonH))) {
-        g_sidebar_action.store(2, std::memory_order_release);
-    }
-    ImGui::PopStyleColor(4);
-
-    ImGui::PopItemFlag();
-    ImGui::EndChild();
+void open_page(Page page) {
+    g_page = page;
+    g_visible = true;
+    g_focus_content = true;
+    g_capture_target = CaptureTarget::None;
 }
 
-void draw_content(const ImVec2& area) {
-    ImGui::BeginChild("##content", area, true, ImGuiWindowFlags_NavFlattened);
-
-    // Top-right hint and close affordance.
-    const char* hint = "LB / RB tabs \xC2\xB7 B closes \xC2\xB7 Esc / F1 / Back";
-    const float hintW = ImGui::CalcTextSize(hint).x;
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.65f, 0.70f, 0.78f, 1.0f));
-    ImGui::SetCursorPosX(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - hintW);
-    ImGui::TextUnformatted(hint);
-    ImGui::PopStyleColor();
-    ImGui::Spacing();
-
-    // When the overlay opens or the user cycles the sidebar, drop focus into
-    // the content panel so the D-pad drives the widgets, not the sidebar.
-    if (g_focus_content.exchange(false, std::memory_order_acq_rel)) {
-        ImGui::SetKeyboardFocusHere();
+void close_settings() {
+    // Keep the dialog available on a failed write, with a way to exit.
+    const bool saved = settings_save(g_settings_path);
+    if (!saved && !g_save_failed) {
+        g_save_failed = true;
+        return;
     }
+    g_visible = false;
+    g_save_failed = false;
+    g_capture_target = CaptureTarget::None;
+}
 
-    switch (SideItem(g_active)) {
-        case SideItem::Display: draw_display_tab(); break;
-        case SideItem::Audio: draw_audio_tab(); break;
-        case SideItem::Controls: draw_controls_tab(); break;
-        case SideItem::Saves:
-            draw_placeholder_tab("Save Manager",
-                "Backup, restore and rename yoshis_story.bin. Portable-mode "
-                "toggle. The save file already lives in data/saves/ and this "
-                "tab will manage it.");
-            break;
-        case SideItem::TexturePacks:
-            draw_placeholder_tab("Texture Packs",
-                "Install and prioritise texture replacement packs. RT64 ships "
-                "the replacement engine; this tab will expose a folder picker "
-                "and priority list.");
-            break;
-        case SideItem::Mods:
-            draw_placeholder_tab("Mods / Hacks",
-                "Enable / disable mods declared in data/mods.json. The file "
-                "exists but nothing is authored yet; this tab lands when the "
-                "first mod ships.");
-            break;
-        case SideItem::HudLayout:
-            draw_placeholder_tab("HUD Layout",
-                "Reposition the HUD elements per aspect ratio. Low-priority "
-                "but kept visible so the roadmap is clear.");
-            break;
-        case SideItem::About: draw_about_tab(); break;
-        default: break;
+bool menu_bar_visible() {
+    if (g_menu_visibility >= 0) return g_menu_visibility != 0;
+#ifdef YOSHI_HAVE_GAME_PAUSE
+    if (game_pause::is_paused()) return true;
+#endif
+    return !g_settings.fullscreen || g_visible || g_menu_open;
+}
+
+void draw_menu_bar() {
+    bool open = false;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9, 5));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10, 8));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+    if (menu_bar_visible() && ImGui::BeginMainMenuBar()) {
+        if (ImGui::BeginMenu("Game")) {
+            open = true;
+#ifdef YOSHI_HAVE_GAME_PAUSE
+            if (ImGui::MenuItem(game_pause::manual() ? "Resume game" : "Pause game", "Pause"))
+                game_pause::toggle_manual();
+#endif
+            if (ImGui::MenuItem("Restart game")) g_action = Action::Restart;
+#ifdef YOSHI_HAVE_ROM_PICKER
+            if (ImGui::MenuItem("Select ROM...")) g_action = Action::SelectRom;
+#endif
+            ImGui::Separator();
+            if (ImGui::MenuItem("Quit", "Alt+F4")) g_confirm_quit = true;
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Controllers")) {
+            open = true;
+            if (ImGui::MenuItem("Controller mapping...")) open_page(Page::Controls);
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Video")) {
+            open = true;
+            if (ImGui::MenuItem("Video settings...")) open_page(Page::Video);
+            ImGui::Separator();
+            const auto mode = g_settings.window_mode();
+            if (ImGui::MenuItem("Windowed", nullptr, mode == WindowMode::Windowed))
+                request_window_mode(WindowMode::Windowed);
+            if (ImGui::MenuItem("Borderless window", nullptr, mode == WindowMode::BorderlessWindow))
+                request_window_mode(WindowMode::BorderlessWindow);
+            if (ImGui::MenuItem("Borderless fullscreen", "F11", g_settings.fullscreen))
+                request_window_mode(!g_settings.fullscreen ? WindowMode::BorderlessFullscreen :
+                    g_settings.borderlessWindow ? WindowMode::BorderlessWindow : WindowMode::Windowed);
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Audio")) {
+            open = true;
+            if (ImGui::MenuItem("Audio settings...")) open_page(Page::Audio);
+#ifdef YOSHI_HAVE_GAME_PAUSE
+            const char* shortcut = "Ctrl+M";
+#else
+            const char* shortcut = nullptr;
+#endif
+            if (ImGui::MenuItem(audio_get_muted() ? "Unmute" : "Mute", shortcut)) {
+                audio_set_muted(!audio_get_muted());
+                settings_save(g_settings_path);
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Tools")) {
+            open = true;
+            if (ImGui::MenuItem("Open data folder")) g_action = Action::DataFolder;
+            if (ImGui::MenuItem("Open save folder")) g_action = Action::SaveFolder;
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Help")) {
+            open = true;
+            if (ImGui::MenuItem("About Yoshi's Story...")) open_page(Page::About);
+            ImGui::EndMenu();
+        }
+        const char* hint = "F1  Hide menu";
+#ifdef YOSHI_HAVE_GAME_PAUSE
+        if (game_pause::is_paused()) hint = "Paused    |    F1  Hide menu";
+#endif
+        const float hint_x = ImGui::GetWindowWidth() - ImGui::CalcTextSize(hint).x - 14;
+        if (hint_x > ImGui::GetCursorPosX() + 12) {
+            ImGui::SetCursorPosX(hint_x);
+            ImGui::TextDisabled("%s", hint);
+        }
+        ImGui::EndMainMenuBar();
+    }
+    ImGui::PopStyleVar(3);
+    g_menu_open = open;
+}
+
+void draw_quit_confirmation() {
+    if (!g_confirm_quit) return;
+    if (!ImGui::IsPopupOpen("Quit game?")) ImGui::OpenPopup("Quit game?");
+    const auto center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(.5f, .5f));
+    if (ImGui::BeginPopupModal("Quit game?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Any unsaved progress will be lost.");
+        ImGui::Spacing();
+        if (ImGui::Button("Cancel", ImVec2(120, 0)) || g_cancel_quit) {
+            g_cancel_quit = g_confirm_quit = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SetItemDefaultFocus();
+        ImGui::SameLine();
+        if (ImGui::Button("Quit", ImVec2(120, 0))) g_action = Action::Quit;
+        ImGui::EndPopup();
+    }
+    if (g_confirm_quit) g_menu_open = true;
+}
+
+void draw_settings_pages() {
+    const auto& style = ImGui::GetStyle();
+    const float spacing = style.ItemSpacing.x;
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float quit_width = std::max(110.f, ImGui::CalcTextSize("Quit game").x + 2 * style.FramePadding.x);
+    const float done_width = g_save_failed ? ImGui::CalcTextSize("Close anyway").x + 2 * style.FramePadding.x : quit_width;
+    const float buttons = quit_width + done_width + spacing;
+    const char* hint = g_save_failed ? "Could not save settings" :
+        g_capture_target != CaptureTarget::None ? "Esc / Back cancels binding" :
+        "LB / RB  Tabs     A  Select     B  Back";
+    const bool compact = available < ImGui::CalcTextSize(hint).x + spacing + buttons;
+    static const char* const labels[] = { "Video", "Audio", "Controls", "About" };
+    const int count = int(Page::Count);
+    const float width = (ImGui::GetContentRegionAvail().x - spacing * (count - 1)) / count;
+    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+    for (int i = 0; i < count; ++i) {
+        if (i) ImGui::SameLine();
+        if (i == int(g_page)) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(.16f, .43f, .25f, 1));
+        const bool clicked = ImGui::Button(labels[i], ImVec2(width, 0));
+        if (i == int(g_page)) ImGui::PopStyleColor();
+        if (clicked) open_page(Page(i));
+    }
+    ImGui::PopItemFlag();
+    ImGui::Separator();
+
+    const bool separate_warning = compact && g_save_failed;
+    const float footer = ImGui::GetFrameHeightWithSpacing() + style.ItemSpacing.y * 2
+                       + (separate_warning ? ImGui::GetTextLineHeightWithSpacing() : 0.f);
+    ImGui::PushID(int(g_page));
+    if (ImGui::BeginChild("##content", ImVec2(0, -footer), false, ImGuiWindowFlags_NavFlattened)) {
+        if (g_focus_content) {
+            // Focus the first widget without activating a slider's text editor.
+            ImGui::SetWindowFocus();
+            ImGui::NavInitWindow(ImGui::GetCurrentWindow(), true);
+            g_focus_content = false;
+        }
+        switch (g_page) {
+            case Page::Video: draw_display_tab(); break;
+            case Page::Audio: draw_audio_tab(); break;
+            case Page::Controls: draw_controls_tab(); break;
+            case Page::About: draw_about_tab(); break;
+            default: break;
+        }
     }
     ImGui::EndChild();
+    ImGui::PopID();
+
+    ImGui::Separator();
+    if (separate_warning) ImGui::TextColored(ImVec4(1, .64f, .3f, 1), "%s", hint);
+    if (!compact) {
+        ImGui::AlignTextToFramePadding();
+        if (g_save_failed) ImGui::TextColored(ImVec4(1, .64f, .3f, 1), "%s", hint);
+        else ImGui::TextDisabled("%s", hint);
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - buttons);
+    }
+    if (ImGui::Button("Quit game", ImVec2(quit_width, 0))) g_confirm_quit = true;
+    ImGui::SameLine();
+    if (ImGui::Button(g_save_failed ? "Close anyway" : "Done", ImVec2(-1, 0))) close_settings();
 }
 
 void draw_overlay_window() {
@@ -695,18 +742,13 @@ void draw_overlay_window() {
     ImGui::SetNextWindowSizeConstraints(ImVec2(displaySize.x * 0.3f, displaySize.y * 0.3f),
                                         ImVec2(displaySize.x,       displaySize.y));
 
-    // Deeper window background, visible yellow border like DKR-R uses.
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.09f, 0.14f, 0.98f));
-    ImGui::PushStyleColor(ImGuiCol_Border,   ImVec4(0.95f, 0.72f, 0.10f, 0.75f));
-    ImGui::PushStyleColor(ImGuiCol_FrameBg,  ImVec4(0.12f, 0.16f, 0.24f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.18f, 0.22f, 0.32f, 1.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 2.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14.0f, 10.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f, 10.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 16.0f));
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), displaySize, IM_COL32(0, 0, 0, 150));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10, 8));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10, 10));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20, 16));
 
     const bool open = ImGui::Begin("##yoshi_overlay", nullptr,
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
@@ -714,22 +756,20 @@ void draw_overlay_window() {
     if (open) {
         // Remember the current size so re-opening uses the same dimensions.
         g_overlay_size = ImGui::GetWindowSize();
-        const float sidebarW = std::max(ImGui::GetFontSize() * 13.0f, w * 0.26f);
-        const ImVec2 avail = ImGui::GetContentRegionAvail();
-        const ImVec2 sideArea(sidebarW, avail.y);
-        const ImVec2 contentArea(avail.x - sidebarW - ImGui::GetStyle().ItemSpacing.x, avail.y);
-        draw_sidebar(sideArea);
-        ImGui::SameLine();
-        draw_content(contentArea);
+        draw_settings_pages();
     }
     ImGui::End();
-
-    ImGui::PopStyleVar(7);
-    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar(6);
     if (g_overlay_font != nullptr) ImGui::PopFont();
 }
 
 } // namespace
+
+static std::atomic<int> g_window_mode_request{-1};
+
+void request_window_mode(WindowMode mode) {
+    g_window_mode_request.store(int(mode));
+}
 
 namespace overlay {
 
@@ -767,15 +807,13 @@ void attach(RT64::Application& app) {
 
     g_app = &app;
     g_attached = true;
-    g_pending_msaa = -1;
+    g_initial_msaa = g_settings.msaa;
     g_overlay_size = ImVec2(0, 0);   // use default on first open
 }
 
 void detach(RT64::Application& app) {
     std::scoped_lock guard(g_attach_mutex);
     if (g_visible.load(std::memory_order_acquire)) {
-        // Persist any pending edits on the way out.
-        if (g_pending_msaa >= 0) g_settings.msaa = g_pending_msaa;
         settings_save(g_settings_path);
     }
     g_visible.store(false, std::memory_order_release);
@@ -796,46 +834,100 @@ void draw(RT64::Application& app) {
     if (inspector == nullptr) return;
 
     inspector->newFrame(app.framebufferGraphicsWorker.get());
-    const bool wasVisible = g_visible.load(std::memory_order_acquire);
-    if (wasVisible) {
-        draw_overlay_window();
-        if (!g_visible.load(std::memory_order_acquire)) {
-            // Just closed: write pending MSAA into settings (applies next launch),
-            // persist to data/settings.ini.
-            if (g_pending_msaa >= 0) g_settings.msaa = g_pending_msaa;
-            settings_save(g_settings_path);
-        }
-    }
+    ImGui::PushStyleColor(ImGuiCol_WindowBg,        ImVec4(.055f, .095f, .075f, .98f));
+    ImGui::PushStyleColor(ImGuiCol_Border,          ImVec4(.25f, .35f, .29f, 1));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg,         ImVec4(.08f, .13f, .10f, 1));
+    ImGui::PushStyleColor(ImGuiCol_MenuBarBg,       ImVec4(.055f, .095f, .075f, 1));
+    ImGui::PushStyleColor(ImGuiCol_Button,          ImVec4(.13f, .22f, .17f, 1));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,   ImVec4(.19f, .37f, .24f, 1));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,    ImVec4(.19f, .48f, .26f, 1));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg,         ImVec4(.11f, .17f, .14f, 1));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,  ImVec4(.16f, .30f, .20f, 1));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive,   ImVec4(.18f, .36f, .23f, 1));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered,   ImVec4(.17f, .36f, .23f, 1));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive,    ImVec4(.18f, .41f, .22f, 1));
+    ImGui::PushStyleColor(ImGuiCol_Header,          ImVec4(.13f, .29f, .19f, 1));
+    ImGui::PushStyleColor(ImGuiCol_CheckMark,       ImVec4(.53f, .88f, .56f, 1));
+    ImGui::PushStyleColor(ImGuiCol_SliderGrab,      ImVec4(.53f, .88f, .56f, 1));
+    ImGui::PushStyleColor(ImGuiCol_NavHighlight,    ImVec4(.68f, .98f, .63f, 1));
+    draw_menu_bar();
+    if (g_visible) draw_overlay_window();
+    draw_quit_confirmation();
+    ImGui::PopStyleColor(16);
     inspector->endFrame();
-
-    // A on RESTART / EXIT fires via the sidebar action latch (set by either a
-    // mouse click or a controller A-press from handle_event). Run it after
-    // endFrame so neither execvp nor _exit runs with the inspector lock held.
-    const int action = g_sidebar_action.exchange(0, std::memory_order_acq_rel);
-    if (action == 1) {
-        if (g_pending_msaa >= 0) g_settings.msaa = g_pending_msaa;
-        settings_save(g_settings_path);
-        restart_game();
-    } else if (action == 2) {
-        if (g_pending_msaa >= 0) g_settings.msaa = g_pending_msaa;
-        settings_save(g_settings_path);
-        _exit(0);
-    }
 }
 
-// Move the sidebar cursor by `delta`, wrapping around all slots. Updates the
-// active page when the cursor lands on a page slot, and requests content
-// focus so the D-pad drives widgets rather than drifting back into the
-// sidebar. Mirrors DKR-R runtime_ui.cpp:9701-9728.
-void cycle_sidebar(int delta) {
-    int next = g_sidebar_cursor + delta;
-    while (next < 0) next += kSidebarSlots;
-    next %= kSidebarSlots;
-    g_sidebar_cursor = next;
-    if (next < int(SideItem::Count)) {
-        g_active = next;
+void process_actions() {
+    // Capture and controller selection can consume or filter the release of a
+    // held shortcut button. Discard that press before polling the next events.
+    if (g_shortcut_device >= 0) {
+        std::scoped_lock guard(g_attach_mutex);
+        bool cancel = g_capture_target != CaptureTarget::None;
+#if __has_include("controller_devices.h")
+        cancel = cancel || g_shortcut_device != input_current_controller_id();
+#endif
+        if (cancel) reset_shortcut();
     }
-    g_focus_content.store(true, std::memory_order_release);
+
+    const int request = g_window_mode_request.exchange(-1);
+    if (request >= 0 && g_sdl_window) {
+        const auto mode = WindowMode(request);
+        const bool fullscreen = mode == WindowMode::BorderlessFullscreen;
+        if (SDL_SetWindowFullscreen(g_sdl_window, fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) == 0) {
+            // Serialize the settings update with the overlay on the render thread.
+            std::scoped_lock guard(g_attach_mutex);
+            g_settings.fullscreen = fullscreen;
+            if (!fullscreen) {
+                g_settings.borderlessWindow = mode == WindowMode::BorderlessWindow;
+                SDL_SetWindowBordered(g_sdl_window, g_settings.borderlessWindow ? SDL_FALSE : SDL_TRUE);
+            }
+            settings_save(g_settings_path);
+        } else {
+            fprintf(stderr, "[display] Window mode change failed: %s\n", SDL_GetError());
+        }
+    }
+
+    const auto action = g_action.exchange(Action::None);
+    if (action == Action::None) return;
+
+    if (action == Action::Restart || action == Action::Quit) {
+        std::scoped_lock guard(g_attach_mutex);
+        settings_save(g_settings_path);
+        if (action == Action::Restart) restart_game();
+        else _exit(0);
+    }
+#ifdef YOSHI_HAVE_ROM_PICKER
+    if (action == Action::SelectRom) {
+#ifdef YOSHI_HAVE_GAME_PAUSE
+        const bool paused = game_pause::is_paused();
+        game_pause::set_paused(true);
+        audio_set_paused(true);
+#endif
+        // All accepted files normalize to the same verified ROM.
+        ensure_rom(g_settings_path.parent_path(), g_sdl_window, true);
+#ifdef YOSHI_HAVE_GAME_PAUSE
+        game_pause::set_paused(paused);
+        audio_set_paused(paused);
+#endif
+        return;
+    }
+#endif
+    if (action == Action::DataFolder || action == Action::SaveFolder) {
+        auto dir = g_settings_path.parent_path();
+        if (action == Action::SaveFolder) dir /= "saves";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        // SDL_OpenURL expects a URI, including when the directory contains
+        // spaces, percent signs or a literal '#'.
+        std::string uri = "file://";
+        constexpr char hex[] = "0123456789ABCDEF";
+        for (unsigned char c : dir.generic_string()) {
+            if (std::isalnum(c) || c == '/' || c == '-' || c == '_' || c == '.' || c == '~') uri += c;
+            else { uri += '%'; uri += hex[c >> 4]; uri += hex[c & 15]; }
+        }
+        if (ec || SDL_OpenURL(uri.c_str()) != 0)
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Yoshi's Story", "Could not open the folder.", g_sdl_window);
+    }
 }
 
 bool handle_event(SDL_Event* event) {
@@ -881,84 +973,74 @@ bool handle_event(SDL_Event* event) {
         return true;
     }
 
-    // ESC / F1 / Controller Back toggle visibility and consume the event.
-    if (event->type == SDL_KEYDOWN && !event->key.repeat) {
-        const SDL_Scancode code = event->key.keysym.scancode;
-        if (code == SDL_SCANCODE_ESCAPE || code == SDL_SCANCODE_F1) {
-            toggle();
+    if (event->type == SDL_QUIT) return false;
+    std::scoped_lock lock(g_app->presentQueue->inspectorMutex);
+    const bool button = event->type == SDL_CONTROLLERBUTTONDOWN || event->type == SDL_CONTROLLERBUTTONUP;
+    const bool key_down = event->type == SDL_KEYDOWN && !event->key.repeat;
+    const bool pad_down = event->type == SDL_CONTROLLERBUTTONDOWN;
+    const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    const bool editing = popup || ImGui::IsAnyItemActive();
+
+    // Never combine two devices or leave a disconnected Back button held.
+    if ((event->type == SDL_CONTROLLERDEVICEREMOVED && event->cdevice.which == g_shortcut_device) ||
+        (event->type == SDL_WINDOWEVENT && event->window.event == SDL_WINDOWEVENT_FOCUS_LOST) ||
+        (button && event->cbutton.which != g_shortcut_device)) {
+        reset_shortcut(button ? event->cbutton.which : -1);
+    }
+    if (button && (event->cbutton.button == SDL_CONTROLLER_BUTTON_START ||
+                   event->cbutton.button == SDL_CONTROLLER_BUTTON_BACK)) {
+        const bool start = event->cbutton.button == SDL_CONTROLLER_BUTTON_START;
+        const bool shortcut = g_shortcut.button(start, pad_down);
+        g_shortcut_blocks_input = g_shortcut.blocks_gameplay();
+        if (shortcut) {
+            if (g_confirm_quit) g_cancel_quit = true;
+            else toggle();
             return true;
         }
+        if (!start || g_shortcut_blocks_input) return true;
     }
-    if (event->type == SDL_CONTROLLERBUTTONDOWN &&
-        event->cbutton.button == SDL_CONTROLLER_BUTTON_BACK) {
+
+    const bool back = (key_down && event->key.keysym.scancode == SDL_SCANCODE_ESCAPE) ||
+                      (pad_down && event->cbutton.button == SDL_CONTROLLER_BUTTON_B && (g_visible || g_confirm_quit));
+    if (back && g_confirm_quit) {
+        g_cancel_quit = true;
+        return true;
+    }
+    if (back && !editing) {
         toggle();
         return true;
     }
+    if (key_down && event->key.keysym.scancode == SDL_SCANCODE_F1) {
+        g_menu_visibility = menu_bar_visible() ? 0 : 1;
+        if (g_menu_open && !g_confirm_quit) ImGui::ClosePopupToLevel(0, true);
+        return true;
+    }
 
-    if (!g_visible.load(std::memory_order_acquire)) return false;
-
-    // While visible: shoulder buttons own the sidebar, B closes, A activates
-    // RESTART/EXIT when the cursor is on them. Pattern: DKR-R runtime_ui.cpp:9697+.
-    if (event->type == SDL_CONTROLLERBUTTONDOWN) {
-        switch (event->cbutton.button) {
-            case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
-                cycle_sidebar(-1);
-                return true;
-            case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
-                cycle_sidebar(+1);
-                return true;
-            case SDL_CONTROLLER_BUTTON_B:
-                // Yoshi-specific: B closes the overlay. DKR-R uses Back for
-                // toggle; we keep Back for toggle and let B double as close.
-                g_visible.store(false, std::memory_order_release);
-                return true;
-            case SDL_CONTROLLER_BUTTON_A:
-                if (g_sidebar_cursor == kSlotRestart) {
-                    g_sidebar_action.store(1, std::memory_order_release);
-                    return true;
-                }
-                if (g_sidebar_cursor == kSlotExit) {
-                    g_sidebar_action.store(2, std::memory_order_release);
-                    return true;
-                }
-                // Otherwise fall through so A is routed to ImGui (activates
-                // the focused widget in the content pane).
-                break;
-            default:
-                break;
+    if (g_visible && !editing) {
+        const bool previous = (key_down && event->key.keysym.scancode == SDL_SCANCODE_PAGEUP) ||
+                              (pad_down && event->cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+        const bool next = (key_down && event->key.keysym.scancode == SDL_SCANCODE_PAGEDOWN) ||
+                          (pad_down && event->cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+        if (previous || next) {
+            open_page(Page((int(g_page) + int(Page::Count) + (next ? 1 : -1)) % int(Page::Count)));
+            return true;
         }
     }
 
-    // Route to inspector so the panel sees mouse / keyboard input, and feed
-    // gamepad to ImGui ourselves (RT64's SDL2 backend ignores controllers).
-    // Returning true below swallows the event: the game's input polling is
-    // already zeroed via overlay::is_visible() in input_sample().
-    if (g_app != nullptr && g_app->presentQueue != nullptr) {
-        std::scoped_lock lock(g_app->presentQueue->inspectorMutex);
-        if (auto* inspector = g_app->presentQueue->inspector.get()) {
-            inspector->handleSdlEvent(event);
-        }
-    }
-    feed_controller_to_imgui(*event);
-    return true;
+    // The menu must see mouse motion and clicks even with settings closed.
+    if (auto* inspector = g_app->presentQueue->inspector.get()) inspector->handleSdlEvent(event);
+    const bool capture = g_visible || g_menu_open;
+    if (capture) feed_controller_to_imgui(*event);
+    return capture;
 }
 
 void toggle() {
-    const bool next = !g_visible.load(std::memory_order_acquire);
-    g_visible.store(next, std::memory_order_release);
-    if (next) {
-        // On open, reset the sidebar cursor to the current page and request
-        // focus into the content panel so the D-pad drives widgets directly.
-        g_sidebar_cursor = g_active;
-        g_focus_content.store(true, std::memory_order_release);
-    } else {
-        // Cancel any pending rebind capture when the overlay closes.
-        g_capture_target = CaptureTarget::None;
-    }
+    if (g_visible) close_settings();
+    else open_page(g_page);
 }
 
 bool is_visible() {
-    return g_visible.load(std::memory_order_acquire);
+    return g_visible || g_menu_open || g_shortcut_blocks_input;
 }
 
 } // namespace overlay
