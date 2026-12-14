@@ -143,58 +143,21 @@ add_executable(yoshis_story_recomp
     "${CMAKE_CURRENT_SOURCE_DIR}/src/overlay.cpp"
     "${RT64_PATH}/src/contrib/imgui/backends/imgui_impl_sdlrenderer2.cpp"
 )
-# rsp/aspMain.cpp is generated from the ROM at configure time and is not
-# committed. On first configure, we build RSPRecomp from N64ModernRuntime and
-# run gen_aspmain.py. Subsequent configures skip this if the file already exists.
-set(ASP_MAIN_CPP "${CMAKE_CURRENT_SOURCE_DIR}/rsp/aspMain.cpp")
-set(YOSHI_ROM    "${CMAKE_CURRENT_SOURCE_DIR}/data/yoshis_story.z64")
-
-if(NOT EXISTS "${ASP_MAIN_CPP}")
-    if(NOT EXISTS "${YOSHI_ROM}")
-        message(FATAL_ERROR
-            "ROM not found at data/yoshis_story.z64\n"
-            "Copy your yoshis_story.z64 there before running cmake.\n"
-            "The ROM is needed once to generate the recompiled audio microcode.")
-    endif()
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    set(_rsprecomp_build "${CMAKE_BINARY_DIR}/rsprecomp_build")
-    message(STATUS "Building RSPRecomp (first configure only)...")
-    execute_process(
-        COMMAND ${CMAKE_COMMAND}
-            -S "${N64MR_PATH}/N64Recomp"
-            -B "${_rsprecomp_build}"
-            -DCMAKE_BUILD_TYPE=Release
-            --no-warn-unused-cli
-        RESULT_VARIABLE _r OUTPUT_QUIET ERROR_QUIET)
-    if(NOT _r EQUAL 0)
-        message(FATAL_ERROR "RSPRecomp configure failed")
-    endif()
-    execute_process(
-        COMMAND ${CMAKE_COMMAND} --build "${_rsprecomp_build}" --target RSPRecomp -j
-        RESULT_VARIABLE _r)
-    if(NOT _r EQUAL 0)
-        message(FATAL_ERROR "RSPRecomp build failed")
-    endif()
-    set(_rsprecomp_bin "${_rsprecomp_build}/RSPRecomp")
-    if(NOT EXISTS "${_rsprecomp_bin}")
-        message(FATAL_ERROR "RSPRecomp built but binary not found at ${_rsprecomp_bin}")
-    endif()
-    message(STATUS "Generating rsp/aspMain.cpp from ROM audio microcode...")
-    execute_process(
-        COMMAND ${Python3_EXECUTABLE}
-            "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_aspmain.py"
-            --rom "${YOSHI_ROM}"
-            --rsprecomp "${_rsprecomp_bin}"
-        RESULT_VARIABLE _r)
-    if(NOT _r EQUAL 0)
-        message(FATAL_ERROR "gen_aspmain.py failed")
-    endif()
-    if(NOT EXISTS "${ASP_MAIN_CPP}")
-        message(FATAL_ERROR "gen_aspmain.py ran but rsp/aspMain.cpp was not created")
-    endif()
-    message(STATUS "rsp/aspMain.cpp generated successfully")
+# librecomp already defines RSPRecomp. Generate the audio code at build time
+# so separate build trees don't share ROM-derived files or stale output.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(YOSHI_ROM "${CMAKE_CURRENT_SOURCE_DIR}/data/yoshis_story.z64" CACHE FILEPATH "User-supplied US ROM")
+if(NOT EXISTS "${YOSHI_ROM}")
+    message(FATAL_ERROR "Copy your US ROM to data/yoshis_story.z64 or set -DYOSHI_ROM=...")
 endif()
-
+set(ASP_MAIN_CPP "${CMAKE_CURRENT_BINARY_DIR}/rsp/aspMain.cpp")
+add_custom_command(OUTPUT "${ASP_MAIN_CPP}"
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/rsp/aspMain.toml"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_aspmain.py"
+        --rom "${YOSHI_ROM}" --rsprecomp "$<TARGET_FILE:RSPRecomp>"
+        --output-dir "${CMAKE_CURRENT_BINARY_DIR}/rsp"
+    DEPENDS RSPRecomp "${YOSHI_ROM}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_aspmain.py"
+    VERBATIM)
 target_sources(yoshis_story_recomp PRIVATE "${ASP_MAIN_CPP}")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|i.86")
     set_source_files_properties("${ASP_MAIN_CPP}"
