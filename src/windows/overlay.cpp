@@ -30,6 +30,7 @@
 #include "gui/rt64_inspector.h"
 
 #include "launcher.h"
+#include "menu_buttons.h"
 #include "rom_setup.h"
 #include "ui_style.h"
 #include "settings_widgets.h"
@@ -119,12 +120,12 @@ void set_resolution_index(YoshiSettings& s, int index) {
 
 // Translate a SDL game controller event to ImGui gamepad input. RT64's SDL2
 // ImGui backend ignores controllers so the overlay feeds them in itself.
-void feed_controller_to_imgui(const SDL_Event& e) {
+void feed_controller_to_imgui(const SDL_Event& e, int menuButton) {
     ImGuiIO& io = ImGui::GetIO();
     if (e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONUP) {
         const bool down = e.type == SDL_CONTROLLERBUTTONDOWN;
         ImGuiKey key = ImGuiKey_None;
-        switch (e.cbutton.button) {
+        switch (menuButton) {
             case SDL_CONTROLLER_BUTTON_A:              key = ImGuiKey_GamepadFaceDown; break;
             case SDL_CONTROLLER_BUTTON_B:              key = ImGuiKey_GamepadFaceRight; break;
             case SDL_CONTROLLER_BUTTON_X:              key = ImGuiKey_GamepadFaceLeft; break;
@@ -208,6 +209,10 @@ void draw_controls_tab() {
     const float w = std::max(900.0f, sw::width()), h = std::max(556.0f, sw::height());
     const float side = 296, table = w - 60 - side;
     const auto type = input_current_controller_type();
+    const auto devices = input_controllers();
+    const auto active = input_current_controller_id();
+    const auto deviceKey = overlay::device_key(devices, active);
+    bool reversed = g_settings.reversed_ab.contains(deviceKey);
     sw::begin_card("##mapping", 20, 20, table, h - 40);
     sw::text(18, 14, "Button mapping", sw::Text, sw::Type::Label);
     sw::text_right(table - 18, 17, "Select a binding. Back / Esc cancels.");
@@ -246,6 +251,7 @@ void draw_controls_tab() {
         if (sw::button("key", kbCapture ? "Press a key..." : keyName, kbX, y + 3, cellW, 30, false,
                        kbCapture)) {
             g_capture_target = kbCapture ? CaptureTarget::None : CaptureTarget::Keyboard;
+            overlay::release_menu_buttons();
             g_capture_action_idx = i;
         }
         const bool capture = g_capture_target == CaptureTarget::Controller && g_capture_action_idx == i;
@@ -271,7 +277,8 @@ void draw_controls_tab() {
             sw::text(axisX + 40, y + 9, dir, sw::Secondary, sw::Type::Small);
             sw::text_right(padX + cellW - 7, y + 10, "AXIS", sw::Muted, sw::Type::Small);
         } else if (!capture && binding.btn >= 0) {
-            sw::controller_glyph(binding.btn, type, padX + (cellW - 26) / 2, y + 5);
+            sw::controller_glyph(overlay::button_label(binding.btn, reversed), type,
+                                 padX + (cellW - 26) / 2, y + 5);
         }
         ImGui::PopID();
         y += 36;
@@ -282,16 +289,15 @@ void draw_controls_tab() {
     sw::end_card();
 
     const float sideX = w - 20 - side;
-    sw::begin_card("##device", sideX, 20, side, 164);
+    sw::begin_card("##device", sideX, 20, side, 196);
     sw::caption(16, 16, "CONTROLLER");
-    const auto& devices = input_controllers();
     std::vector<const char*> choices{"Automatic"};
     int selected = g_settings.controller.empty() ? 0 : -1;
     std::string preview = "No controller";
     for (const auto& d : devices) {
         choices.push_back(d.label.c_str());
         if (d.key == g_settings.controller) selected = int(choices.size()) - 1;
-        if (d.id == input_current_controller_id()) preview = d.label;
+        if (d.id == active) preview = d.label;
     }
     if (sw::combo("##controller", 88, 43, side - 104, selected, choices.data(), int(choices.size()),
                    preview.c_str(), sw::Type::Small)) {
@@ -301,16 +307,24 @@ void draw_controls_tab() {
     }
     help_tip(preview.c_str());
     const char *device = input_current_controller_name();
-    const auto selectedType = input_current_controller_type();
-    const bool ps = selectedType == SDL_CONTROLLER_TYPE_PS3 || selectedType == SDL_CONTROLLER_TYPE_PS4 || selectedType == SDL_CONTROLLER_TYPE_PS5;
+    const bool ps = type == SDL_CONTROLLER_TYPE_PS3 || type == SDL_CONTROLLER_TYPE_PS4 || type == SDL_CONTROLLER_TYPE_PS5;
     if (device) settings_image(ps ? g_dialog_images.playstation : g_dialog_images.xbox,
                               ps ? g_overlay_images.playstation : g_overlay_images.xbox, 16, 43, 64, 60);
     else sw::gamepad(24, 49, 48);
     sw::status(88, 87, device ? "Connected" : "Disconnected", device != nullptr);
-    sw::paragraph(16, 119, side - 32, "Keyboard bindings stay active alongside the controller.");
+    ImGui::BeginDisabled(deviceKey.empty());
+    sw::text(16, 122, "Reverse A/B");
+    if (sw::toggle("##reverse-ab", side - 68, 116, reversed)) {
+        overlay::set_reverse_ab(deviceKey, reversed);
+        g_capture_target = CaptureTarget::None;
+    }
+    help_tip("Turn this on if B selects and A goes back. Your gameplay bindings stay the same.");
+    ImGui::EndDisabled();
+    sw::paragraph(16, 155, side - 32, deviceKey.empty() ? "Connect a controller to change this." :
+                                                       "Changes labels and menu controls only.");
     sw::end_card();
 
-    sw::begin_card("##stick", sideX, 198, side, 252);
+    sw::begin_card("##stick", sideX, 230, side, 252);
     sw::caption(16, 16, "ANALOG STICK");
     sw::text(16, 46, "Dead zone", sw::Text, sw::Type::Label);
     char value[24];
@@ -708,7 +722,7 @@ bool same_settings(const YoshiSettings &a, const YoshiSettings &b) {
         a.crop != b.crop || a.fullscreen != b.fullscreen || a.borderlessWindow != b.borderlessWindow ||
         a.volume != b.volume || a.muted != b.muted || a.bindings.deadzone != b.bindings.deadzone ||
         a.bindings.invert_x != b.bindings.invert_x || a.bindings.invert_y != b.bindings.invert_y ||
-        a.controller != b.controller)
+        a.controller != b.controller || a.reversed_ab != b.reversed_ab)
         return false;
     for (int i = 0; i < int(N64Action::Count); i++)
         if (a.bindings.actions[i].key != b.bindings.actions[i].key ||
@@ -1310,8 +1324,10 @@ static bool route_event(SDL_Event* event) {
                          g_settings_shortcut.blocks_gameplay())) return true;
     }
 
+    const bool capture = g_visible.load() || g_menu_open.load();
+    const int menuButton = capture || g_quit_confirmation ? menu_button(*event) : SDL_CONTROLLER_BUTTON_INVALID;
     if (g_quit_confirmation &&
-        ((event->type == SDL_CONTROLLERBUTTONDOWN && event->cbutton.button == SDL_CONTROLLER_BUTTON_B) ||
+        ((event->type == SDL_CONTROLLERBUTTONDOWN && menuButton == SDL_CONTROLLER_BUTTON_B) ||
          (event->type == SDL_KEYDOWN && !event->key.repeat && event->key.keysym.scancode == SDL_SCANCODE_ESCAPE))) {
         g_cancel_quit = true;
         return true;
@@ -1370,7 +1386,7 @@ static bool route_event(SDL_Event* event) {
             return true;
     }
 
-    // Escape and the controller's right face button go back one UI level.
+    // Escape and the controller's B button go back one UI level.
     if (event->type == SDL_KEYDOWN && !event->key.repeat) {
         const SDL_Scancode code = event->key.keysym.scancode;
         // The shared SDL loop owns the gameplay shortcuts.
@@ -1390,7 +1406,7 @@ static bool route_event(SDL_Event* event) {
     if (g_visible.load() && event->type == SDL_CONTROLLERBUTTONDOWN) {
         const bool editing = ImGui::IsAnyItemActive() ||
             ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
-        switch (event->cbutton.button) {
+        switch (menuButton) {
             case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: if (!editing) { cycle_page(-1); return true; } break;
             case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: if (!editing) { cycle_page(1); return true; } break;
             case SDL_CONTROLLER_BUTTON_B: if (settings_back()) return true; break;
@@ -1400,8 +1416,7 @@ static bool route_event(SDL_Event* event) {
     // Feed pointer movement even while no dialog is open, so the persistent
     // top menu remains clickable. Inspector access is serialized with drawing.
     ImGui_ImplSDL2_ProcessEvent(event);
-    const bool capture = g_visible.load() || g_menu_open.load();
-    if (capture) feed_controller_to_imgui(*event);
+    if (capture) feed_controller_to_imgui(*event, menuButton);
     if (event->type == SDL_MOUSEBUTTONDOWN || event->type == SDL_MOUSEBUTTONUP)
         return capture || (menu_bar_visible() && event->button.y < g_menu_height.load());
     if (event->type == SDL_MOUSEMOTION)

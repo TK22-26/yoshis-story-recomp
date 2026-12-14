@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <string_view>
 
 #include <SDL.h>
 #include "icon_data.h"
@@ -59,7 +60,9 @@ void set_window_icon(SDL_Window* window) {
 void settings_load(const std::filesystem::path& path) {
     // Defaults first so missing bind.* keys fall back to standard layout.
     input_bindings_reset_defaults(g_settings.bindings);
+    g_settings.reversed_ab.clear();
 
+    constexpr std::string_view reverse_prefix = "reverse_ab.";
     std::ifstream in(path);
     if (!in) return;
     std::string line;
@@ -86,7 +89,11 @@ void settings_load(const std::filesystem::path& path) {
         else if (key == "borderless_window") s.borderlessWindow = v != 0.0;
         else if (key == "fullscreen") s.fullscreen = v != 0.0;
         else if (key == "controller") s.controller = val;
-        else if (key == "volume") s.volume = std::clamp(float(v), 0.0f, 1.0f);
+        else if (key.starts_with(reverse_prefix) && key.size() > reverse_prefix.size()) {
+            const auto device = key.substr(reverse_prefix.size());
+            if (v != 0.0) s.reversed_ab.insert(device);
+            else s.reversed_ab.erase(device);
+        } else if (key == "volume") s.volume = std::clamp(float(v), 0.0f, 1.0f);
         else if (key == "muted") s.muted = v != 0.0;
         else if (key.rfind("bind.", 0) == 0) {
             const std::string rest = key.substr(5);
@@ -127,6 +134,7 @@ bool settings_save(const std::filesystem::path& path, const YoshiSettings* value
         << "controller = " << s.controller << "\n"
         << "volume = " << s.volume << "\n"
         << "muted = " << (s.muted ? 1 : 0) << "\n";
+    for (const auto& key : s.reversed_ab) out << "reverse_ab." << key << " = 1\n";
     // Input bindings
     out << "# Input bindings: SDL scancode, button, axis (-1 = unbound); axis_direction: -1 or 1.\n";
     input::save_bindings(out, s.bindings);

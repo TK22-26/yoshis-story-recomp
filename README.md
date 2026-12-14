@@ -234,6 +234,11 @@ Automatic keeps the current controller while it is connected. An explicit
 selection waits for that device to reconnect. Keyboard controls remain available.
 Only the selected device controls gameplay, navigation and rumble.
 
+If **B** selects and **A** goes back on your Switch controller, enable
+**Controls → Reverse A/B**. This corrects the button labels and menu controls
+for that controller, even with Automatic selection. Your gameplay bindings
+stay the same. To change those too, rebind the N64 actions below.
+
 Select a keyboard or controller cell to rebind it. Press a button, pull a
 trigger or move a stick in the desired direction. Let held axes return to
 neutral first. **Esc** or **Back** cancels capture. A new controller binding

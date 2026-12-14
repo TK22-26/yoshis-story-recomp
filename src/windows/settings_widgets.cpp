@@ -14,6 +14,9 @@ bool focus_next = false;
 void focus_control() {
     if (focus_next && !(ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled)) {
         ImGui::SetKeyboardFocusHere();
+        // ImGui otherwise ignores the first confirm in a new desktop window
+        // until a directional input has made the focused item visible.
+        ImGui::NavRestoreHighlightAfterMove();
         focus_next = false;
     }
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <set>
 #include <SDL.h>
 
 #include "controller_devices.h"
@@ -31,6 +32,7 @@ struct YoshiSettings {
     bool muted = false;     // silences output without losing the volume level
     InputBindings bindings;             // keyboard and controller button mappings
     std::string controller;             // empty for automatic selection
+    std::set<std::string> reversed_ab;  // device keys, independent of gameplay bindings
 };
 
 extern YoshiSettings g_settings;

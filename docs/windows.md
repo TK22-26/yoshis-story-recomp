@@ -13,6 +13,10 @@ tabs. The desktop menu opens settings in a separate window. **F1** toggles
 the menu bar and **F11** toggles fullscreen. Both settings views pause the
 game and restore its previous pause state when closed.
 
+If **B** selects and **A** goes back, turn on **Controls → Reverse A/B**
+in either settings view. It changes menu controls and button labels for
+the connected controller. You can still remap gameplay buttons separately.
+
 Use Windows 10 version 1803 or later on x64 with a Direct3D 12 or Vulkan
 driver. RT64 selects a renderer automatically. The startup log in
 `data\runtime.log` identifies the renderer and graphics device when launched

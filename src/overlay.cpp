@@ -28,6 +28,7 @@
 #include "gui/rt64_inspector.h"
 
 #include "launcher.h"
+#include "menu_buttons.h"
 #include "settings_shortcut.h"
 
 // Keep the menu usable in builds without the pause or ROM picker modules.
@@ -108,12 +109,12 @@ void set_resolution_index(YoshiSettings& s, int index) {
 
 // Translate a SDL game controller event to ImGui gamepad input. RT64's SDL2
 // ImGui backend ignores controllers so the overlay feeds them in itself.
-void feed_controller_to_imgui(const SDL_Event& e) {
+void feed_controller_to_imgui(const SDL_Event& e, int menuButton) {
     ImGuiIO& io = ImGui::GetIO();
     if (e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONUP) {
         const bool down = e.type == SDL_CONTROLLERBUTTONDOWN;
         ImGuiKey key = ImGuiKey_None;
-        switch (e.cbutton.button) {
+        switch (menuButton) {
             case SDL_CONTROLLER_BUTTON_DPAD_UP:        key = ImGuiKey_GamepadDpadUp; break;
             case SDL_CONTROLLER_BUTTON_DPAD_DOWN:      key = ImGuiKey_GamepadDpadDown; break;
             case SDL_CONTROLLER_BUTTON_DPAD_LEFT:      key = ImGuiKey_GamepadDpadLeft; break;
@@ -197,8 +198,8 @@ static const char* button_name(int btn) {
     }
 }
 
-const char* controller_binding_name(const N64Binding& binding) {
-    if (binding.btn >= 0) return button_name(binding.btn);
+const char* controller_binding_name(const N64Binding& binding, bool reversed) {
+    if (binding.btn >= 0) return button_name(overlay::button_label(binding.btn, reversed));
     const bool negative = binding.axis_direction < 0;
     switch (binding.axis) {
         case SDL_CONTROLLER_AXIS_LEFTX:        return negative ? "L-stick left" : "L-stick right";
@@ -241,6 +242,16 @@ void draw_controls_tab() {
         ImGui::EndCombo();
     }
     if (active < 0) ImGui::TextDisabled("Keyboard available");
+    const auto device_key = overlay::device_key(devices, active);
+    bool reversed = g_settings.reversed_ab.contains(device_key);
+    ImGui::BeginDisabled(device_key.empty());
+    if (ImGui::Checkbox("Reverse A/B", &reversed)) {
+        overlay::set_reverse_ab(device_key, reversed);
+        settings_save(g_settings_path);
+    }
+    ImGui::EndDisabled();
+    field_desc("If B selects and A goes back, swap the labels and menu controls for this controller. "
+               "Gameplay bindings stay the same.");
     ImGui::Spacing();
 
     // --- Stick ---
@@ -295,18 +306,19 @@ void draw_controls_tab() {
                 const bool capturing = g_capture_target == CaptureTarget::Keyboard &&
                                        g_capture_action_idx == i;
                 if (capturing) {
-                    snprintf(label, sizeof(label), "Press a key...##kb%d", i);
+                    snprintf(label, sizeof(label), "Press a key...###kb%d", i);
                     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.18f, 0.12f, 1.0f));
                     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.25f, 0.18f, 1.0f));
                 } else if (sc < 0) {
-                    snprintf(label, sizeof(label), "Unbound##kb%d", i);
+                    snprintf(label, sizeof(label), "Unbound###kb%d", i);
                 } else {
-                    snprintf(label, sizeof(label), "%s##kb%d",
+                    snprintf(label, sizeof(label), "%s###kb%d",
                              SDL_GetScancodeName(static_cast<SDL_Scancode>(sc)), i);
                 }
                 if (ImGui::Button(label, ImVec2(btnW, 0))) {
                     g_capture_action_idx = i;
                     g_capture_target = CaptureTarget::Keyboard;
+                    overlay::release_menu_buttons();
                 }
                 if (capturing) ImGui::PopStyleColor(2);
             }
@@ -318,13 +330,14 @@ void draw_controls_tab() {
                                        g_capture_action_idx == i;
                 const auto& binding = g_settings.bindings.actions[i];
                 char label[80];
-                snprintf(label, sizeof(label), "%s##ct%d",
-                         capturing ? "Listening..." : controller_binding_name(binding), i);
+                snprintf(label, sizeof(label), "%s###ct%d",
+                         capturing ? "Listening..." : controller_binding_name(binding, reversed), i);
                 ImGui::BeginDisabled(active < 0);
                 if (ImGui::Button(label, ImVec2(btnW, 0))) {
                     g_capture_action_idx = i;
                     g_capture_target = CaptureTarget::Controller;
                     g_axis_capture.begin(input_current_controller_state());
+                    overlay::release_menu_buttons();
                 }
                 ImGui::EndDisabled();
             }
@@ -696,6 +709,7 @@ void draw_settings_pages() {
             // Focus the first widget without activating a slider's text editor.
             ImGui::SetWindowFocus();
             ImGui::NavInitWindow(ImGui::GetCurrentWindow(), true);
+            ImGui::NavRestoreHighlightAfterMove();
             g_focus_content = false;
         }
         switch (g_page) {
@@ -1000,8 +1014,10 @@ bool handle_event(SDL_Event* event) {
         if (!start || g_shortcut_blocks_input) return true;
     }
 
+    const bool capture = g_visible || g_menu_open;
+    const int menuButton = capture || g_confirm_quit ? menu_button(*event) : SDL_CONTROLLER_BUTTON_INVALID;
     const bool back = (key_down && event->key.keysym.scancode == SDL_SCANCODE_ESCAPE) ||
-                      (pad_down && event->cbutton.button == SDL_CONTROLLER_BUTTON_B && (g_visible || g_confirm_quit));
+                      (pad_down && menuButton == SDL_CONTROLLER_BUTTON_B && (g_visible || g_confirm_quit));
     if (back && g_confirm_quit) {
         g_cancel_quit = true;
         return true;
@@ -1029,8 +1045,7 @@ bool handle_event(SDL_Event* event) {
 
     // The menu must see mouse motion and clicks even with settings closed.
     if (auto* inspector = g_app->presentQueue->inspector.get()) inspector->handleSdlEvent(event);
-    const bool capture = g_visible || g_menu_open;
-    if (capture) feed_controller_to_imgui(*event);
+    if (capture) feed_controller_to_imgui(*event, menuButton);
     return capture;
 }
 
