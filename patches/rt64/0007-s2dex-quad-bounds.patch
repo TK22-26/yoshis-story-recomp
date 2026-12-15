@@ -1,0 +1,17 @@
+diff --git a/src/hle/rt64_rdp.cpp b/src/hle/rt64_rdp.cpp
+--- a/src/hle/rt64_rdp.cpp
++++ b/src/hle/rt64_rdp.cpp
+@@ -15,2 +15,3 @@
+ #include "rt64_interpreter.h"
++#include "yoshi_texture_bounds.h"
+ #include "rt64_state.h"
+@@ -1355,6 +1356,5 @@
+         // placed inside it: rect draws map vertex positions in [-1, 1] onto the rect.
+-        const int32_t ulx = std::min(std::min(x[0], x[1]), std::min(x[2], x[3]));
+-        const int32_t lrx = std::max(std::max(x[0], x[1]), std::max(x[2], x[3]));
+-        const int32_t uly = std::min(std::min(y[0], y[1]), std::min(y[2], y[3]));
+-        const int32_t lry = std::max(std::max(y[0], y[1]), std::max(y[2], y[3]));
++        // Keep shared edges at the same subpixel position across rotated strips.
++        const auto [ulx, lrx] = yoshi::graphics::sprite_quad_bounds(x);
++        const auto [uly, lry] = yoshi::graphics::sprite_quad_bounds(y);
+         const ExtendedAlignment &extAlignment = extended.global.rect;

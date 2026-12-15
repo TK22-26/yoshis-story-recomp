@@ -1,9 +1,20 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 namespace yoshi::graphics {
+
+// S2DEX quad vertices are signed 10.2 coordinates. RT64 rounds rectangle
+// viewports to whole native pixels. Use the same pixel-aligned box for both
+// normalization and projection, leaving the four vertices at full precision.
+inline std::pair<int32_t, int32_t> sprite_quad_bounds(const int32_t coords[4]) {
+    const auto [first, last] = std::minmax_element(coords, coords + 4);
+    if (*first == *last) return {*first, *last}; // Keep zero-area quads empty.
+    return {*first & ~3, (*last + 3) & ~3};
+}
 
 // The storybook's mirrored CI4 panels use a power-of-two wrap mask larger
 // than their loaded image. Filtering at the last texel can read unused TMEM.
