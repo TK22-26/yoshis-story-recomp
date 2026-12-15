@@ -29,7 +29,6 @@
 #include "gui/rt64_inspector.h"
 
 #include "launcher.h"
-#include "menu_buttons.h"
 #include "rom_setup.h"
 #include "ui_style.h"
 #include "settings_widgets.h"
@@ -111,12 +110,12 @@ void set_resolution_index(YoshiSettings& s, int index) {
 
 // Translate a SDL game controller event to ImGui gamepad input. RT64's SDL2
 // ImGui backend ignores controllers so the overlay feeds them in itself.
-void feed_controller_to_imgui(const SDL_Event& e, int menuButton) {
+void feed_controller_to_imgui(const SDL_Event& e) {
     ImGuiIO& io = ImGui::GetIO();
     if (e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONUP) {
         const bool down = e.type == SDL_CONTROLLERBUTTONDOWN;
         ImGuiKey key = ImGuiKey_None;
-        switch (menuButton) {
+        switch (e.cbutton.button) {
             case SDL_CONTROLLER_BUTTON_A:              key = ImGuiKey_GamepadFaceDown; break;
             case SDL_CONTROLLER_BUTTON_B:              key = ImGuiKey_GamepadFaceRight; break;
             case SDL_CONTROLLER_BUTTON_X:              key = ImGuiKey_GamepadFaceLeft; break;
@@ -152,9 +151,6 @@ namespace sw = settings_ui;
 void draw_controls_tab(sw::List& list) {
     const auto type = input_current_controller_type();
     const auto devices = input_controllers();
-    const auto active = input_current_controller_id();
-    const auto deviceKey = overlay::device_key(devices, active);
-    bool reversed = g_settings.reversed_ab.contains(deviceKey);
     list.section("CONTROLLER");
     std::vector<const char*> choices{"Automatic"};
     int selected = g_settings.controller.empty() ? 0 : -1;
@@ -167,13 +163,6 @@ void draw_controls_tab(sw::List& list) {
             "You can still use the keyboard and mouse."}, selected, choices.data(), int(choices.size()),
             selected < 0 ? "Disconnected" : nullptr)) {
         input_select_controller(selected > 0 ? devices[selected - 1].key : "");
-        g_capture_target = CaptureTarget::None;
-    }
-    if (list.toggle("##reverse-ab", {"Reverse A/B",
-            "Turn this on if B selects and A goes back. This swaps the menu actions and labels for this controller.",
-            deviceKey.empty() ? "Connect a controller to change this." : "Your gameplay bindings stay the same."},
-            reversed, !deviceKey.empty())) {
-        overlay::set_reverse_ab(deviceKey, reversed);
         g_capture_target = CaptureTarget::None;
     }
     list.section("ANALOG STICK");
@@ -212,7 +201,7 @@ void draw_controls_tab(sw::List& list) {
         if (sw::button("key", kbCapture ? "Press a key..." : keyName, kbX, y + 3, cellW, 30, false,
                        kbCapture)) {
             g_capture_target = kbCapture ? CaptureTarget::None : CaptureTarget::Keyboard;
-            overlay::release_menu_buttons();
+            ImGui::GetIO().ClearInputKeys();
             g_capture_action_idx = i;
         }
         list.describe({labels[i], kbCapture ? "Press a key to assign it to this action." :
@@ -230,7 +219,7 @@ void draw_controls_tab(sw::List& list) {
         }
         list.describe({labels[i], capture ? "Release any held inputs, then press a button or move a stick or trigger." :
                        "Select the controller binding, then press a button or move a stick or trigger to assign it.",
-                       "Back or Esc cancels the assignment."}, false, capture);
+                       "This changes gameplay only. Back or Esc cancels."}, false, capture);
         if (!capture && binding.axis >= 0) {
             const float axisX = padX + 8;
             sw::axis_glyph(binding.axis, type, axisX, y + 4);
@@ -242,8 +231,7 @@ void draw_controls_tab(sw::List& list) {
             sw::text(axisX + 40, y + 9, dir, sw::Secondary, sw::Type::Small);
             sw::text_right(padX + cellW - 7, y + 10, "AXIS", sw::Muted, sw::Type::Small);
         } else if (!capture && binding.btn >= 0) {
-            sw::controller_glyph(overlay::button_label(binding.btn, reversed), type,
-                                 padX + (cellW - 26) / 2, y + 5);
+            sw::controller_glyph(binding.btn, type, padX + (cellW - 26) / 2, y + 5);
         }
         ImGui::PopID();
         y += 30 + sw::row_gap(6);
@@ -253,7 +241,7 @@ void draw_controls_tab(sw::List& list) {
         g_capture_target = CaptureTarget::None;
     }
     list.describe({"Reset controls", "Restore all keyboard and controller bindings and analog stick settings.",
-                   "This keeps your controller selection and Reverse A/B preference."});
+                   "This keeps your active controller selection."});
 }
 
 void draw_audio_tab(sw::List& list) {
@@ -576,7 +564,7 @@ bool same_settings(const YoshiSettings &a, const YoshiSettings &b) {
         a.crop != b.crop || a.fullscreen != b.fullscreen || a.borderlessWindow != b.borderlessWindow ||
         a.volume != b.volume || a.muted != b.muted || a.bindings.deadzone != b.bindings.deadzone ||
         a.bindings.invert_x != b.bindings.invert_x || a.bindings.invert_y != b.bindings.invert_y ||
-        a.controller != b.controller || a.reversed_ab != b.reversed_ab)
+        a.controller != b.controller)
         return false;
     for (int i = 0; i < int(N64Action::Count); i++)
         if (a.bindings.actions[i].key != b.bindings.actions[i].key ||
@@ -1041,9 +1029,9 @@ static bool route_event(SDL_Event* event) {
     }
 
     const bool capture = g_visible.load() || g_page_request.load() >= 0 || g_menu_open.load();
-    const int menuButton = capture || g_quit_confirmation ? menu_button(*event) : SDL_CONTROLLER_BUTTON_INVALID;
+    // Gameplay remapping never changes the menu's Select and Back buttons.
     if (g_quit_confirmation &&
-        ((event->type == SDL_CONTROLLERBUTTONDOWN && menuButton == SDL_CONTROLLER_BUTTON_B) ||
+        ((event->type == SDL_CONTROLLERBUTTONDOWN && event->cbutton.button == SDL_CONTROLLER_BUTTON_B) ||
          (event->type == SDL_KEYDOWN && !event->key.repeat && event->key.keysym.scancode == SDL_SCANCODE_ESCAPE))) {
         g_cancel_quit = true;
         return true;
@@ -1122,7 +1110,7 @@ static bool route_event(SDL_Event* event) {
     if (g_visible.load() && event->type == SDL_CONTROLLERBUTTONDOWN) {
         const bool editing = ImGui::IsAnyItemActive() ||
             ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
-        switch (menuButton) {
+        switch (event->cbutton.button) {
             case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: if (!editing) { cycle_page(-1); return true; } break;
             case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: if (!editing) { cycle_page(1); return true; } break;
             case SDL_CONTROLLER_BUTTON_B: if (settings_back()) return true; break;
@@ -1132,7 +1120,7 @@ static bool route_event(SDL_Event* event) {
     // Feed pointer movement even while settings are closed, so the persistent
     // top menu remains clickable. Inspector access is serialized with drawing.
     ImGui_ImplSDL2_ProcessEvent(event);
-    if (capture) feed_controller_to_imgui(*event, menuButton);
+    if (capture) feed_controller_to_imgui(*event);
     if (event->type == SDL_MOUSEBUTTONDOWN || event->type == SDL_MOUSEBUTTONUP)
         return capture || (menu_bar_visible() && event->button.y < g_menu_height.load());
     if (event->type == SDL_MOUSEMOTION)

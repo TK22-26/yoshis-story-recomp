@@ -9,7 +9,7 @@ SDL_Window* g_sdl_window = nullptr;
 std::filesystem::path g_settings_path;
 static input::Controllers controllers;
 static int quit_requests = 0;
-static SDL_JoystickID reversed_pad_id = -1;
+static bool remap_test = false;
 static SDL_Renderer* game_renderer = nullptr;
 static bool settings_open() { return g_visible.load(); }
 static std::string_view help_title() { return g_help.title ? g_help.title : ""; }
@@ -69,12 +69,6 @@ static void frame(int count = 3) {
     }
 }
 static void button(SDL_Joystick* pad, SDL_GameControllerButton button, bool down) {
-    // The test presses the printed label. Simulate a driver that sends
-    // the opposite SDL code, independently of the menu's own translation.
-    if (SDL_JoystickInstanceID(pad) == reversed_pad_id) {
-        if (button == SDL_CONTROLLER_BUTTON_A) button = SDL_CONTROLLER_BUTTON_B;
-        else if (button == SDL_CONTROLLER_BUTTON_B) button = SDL_CONTROLLER_BUTTON_A;
-    }
     require(SDL_JoystickSetVirtualButton(pad, button, down) == 0, "Set virtual button");
     SDL_JoystickUpdate();
     frame();
@@ -132,13 +126,13 @@ static void screenshot(const char* name) {
     require(surface != nullptr, "Create screenshot");
     require(SDL_RenderReadPixels(renderer, nullptr, surface->format->format, surface->pixels, surface->pitch) == 0,
             "Read settings screenshot");
-    const std::string path = reversed_pad_id >= 0 ? std::string("reversed-") + name : name;
+    const std::string path = remap_test ? std::string("remap-") + name : name;
     require(SDL_SaveBMP(surface, path.c_str()) == 0, "Save settings screenshot");
     SDL_FreeSurface(surface);
 }
 
 int main(int argc, char** argv) {
-    const bool reversed_pad = argc == 2 && std::string_view(argv[1]) == "--reverse-ab";
+    remap_test = argc == 2 && std::string_view(argv[1]) == "--remap";
     SDL_SetHint(SDL_HINT_VIDEODRIVER, "dummy");
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -146,7 +140,7 @@ int main(int argc, char** argv) {
     g_sdl_window = SDL_CreateWindow("Settings test", 0, 0, 1040, 800, SDL_WINDOW_HIDDEN);
     require(g_sdl_window != nullptr, "Create host window");
     g_settings_path = std::filesystem::current_path() /
-        (reversed_pad ? "settings-reversed-test.ini" : "settings-window-test.ini");
+        (remap_test ? "settings-remap-test.ini" : "settings-window-test.ini");
     input_bindings_reset_defaults(g_settings.bindings);
     SDL_VirtualJoystickDesc desc{};
     desc.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
@@ -166,9 +160,13 @@ int main(int argc, char** argv) {
     }
     require(controllers.id() == SDL_JoystickInstanceID(pad), "Select the virtual controller");
     const auto pad_key = g_settings.controller;
-    if (reversed_pad) {
-        reversed_pad_id = controllers.id();
-        input_select_controller(""); // Test Automatic too.
+    if (remap_test) {
+        input_select_controller(""); // Exercise Automatic selection with a pre-existing Linux preference.
+        g_settings.reversed_ab.insert(pad_key);
+        require(settings_save(g_settings_path), "Save a profile shared with Linux");
+        g_settings = YoshiSettings{};
+        settings_load(g_settings_path);
+        require(g_settings.reversed_ab.contains(pad_key), "Read the saved legacy menu preference");
     }
     RT64::ApplicationConfiguration config{};
     config.detectDataPath = false;
@@ -221,32 +219,6 @@ int main(int argc, char** argv) {
     SDL_SetWindowSize(g_sdl_window, 1040, 800);
     frame();
     require(focused() != 0, "First Video control receives focus automatically");
-    if (reversed_pad) {
-        tap(pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
-        tap(pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
-        tap(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
-        require(help_title() == "Reverse A/B", "Device settings are at the top of Controls");
-        const auto original = g_settings;
-        // Before correction the button marked B selects the switch.
-        button(pad, SDL_CONTROLLER_BUTTON_B, true);
-        frame(5);
-        require(g_settings.reversed_ab.contains(pad_key), "Reverse A/B is reachable by D-pad");
-        button(pad, SDL_CONTROLLER_BUTTON_B, false);
-        require(!ImGui::IsKeyDown(ImGuiKey_GamepadFaceDown) && !ImGui::IsKeyDown(ImGuiKey_GamepadFaceRight),
-                "Changing order while holding confirm releases both navigation keys");
-        require(g_saved_settings.reversed_ab.contains(pad_key), "Reversal alone triggers autosave");
-        auto expected = original;
-        expected.reversed_ab.insert(pad_key);
-        require(same_settings(g_settings, expected), "Correction preserves all gameplay bindings");
-        require(overlay::button_label(SDL_CONTROLLER_BUTTON_A, true) == SDL_CONTROLLER_BUTTON_B &&
-                overlay::button_label(SDL_CONTROLLER_BUTTON_B, true) == SDL_CONTROLLER_BUTTON_A &&
-                overlay::button_label(SDL_CONTROLLER_BUTTON_X, true) == SDL_CONTROLLER_BUTTON_X &&
-                overlay::button_label(SDL_CONTROLLER_BUTTON_Y, true) == SDL_CONTROLLER_BUTTON_Y,
-                "Only A and B change labels");
-        screenshot("settings-labels.bmp");
-        tap(pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
-        tap(pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
-    }
     const auto initialFocus = focused();
     require(help_title() == "Window mode", "First description matches the focused Video setting");
     check_row_outline();
@@ -317,8 +289,8 @@ int main(int argc, char** argv) {
     require(g_active == int(Page::Controls) && focused(), "RB opens Controls with focus");
     require(help_title() == "Active controller", "Controls tab starts at the active device");
     screenshot("settings-devices.bmp");
-    for (int i = 0; i < 2; ++i) tap(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
-    require(help_title() == "Dead zone", "Stick settings follow controller options");
+    tap(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+    require(help_title() == "Dead zone", "Stick settings immediately follow the device selector");
     const float oldDeadzone = g_settings.bindings.deadzone;
     tap(pad, SDL_CONTROLLER_BUTTON_A);
     tap(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
@@ -333,18 +305,28 @@ int main(int argc, char** argv) {
     require(g_capture_target == CaptureTarget::Controller, "A starts controller rebinding");
     tap(pad, SDL_CONTROLLER_BUTTON_BACK);
     require(g_capture_target == CaptureTarget::None && settings_open(), "Back cancels rebinding without closing");
-    if (reversed_pad) {
-        tap(pad, SDL_CONTROLLER_BUTTON_A);
-        tap(pad, SDL_CONTROLLER_BUTTON_A);
-        require(g_settings.bindings.actions[0].btn == SDL_CONTROLLER_BUTTON_B, "Capture raw A input");
-        tap(pad, SDL_CONTROLLER_BUTTON_A);
-        tap(pad, SDL_CONTROLLER_BUTTON_B);
-        require(settings_open() && g_settings.bindings.actions[0].btn == SDL_CONTROLLER_BUTTON_A,
-                "Capture raw B input instead of backing out");
-    }
+    const auto before = g_settings;
+    const auto jump = remap_test ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_Y;
     tap(pad, SDL_CONTROLLER_BUTTON_A);
-    tap(pad, SDL_CONTROLLER_BUTTON_X);
-    require(g_settings.bindings.actions[0].btn == SDL_CONTROLLER_BUTTON_X, "Controller binding changes");
+    tap(pad, jump);
+    auto expected = before;
+    expected.bindings.actions[int(N64Action::A)].bind_button(jump);
+    require(settings_open() && g_capture_target == CaptureTarget::None && same_settings(g_settings, expected),
+            "Assigning the A row changes only that gameplay action, even when capturing B");
+    if (remap_test) {
+        tap(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+        require(help_title() == "B button", "Down moves to B in the controller column");
+        tap(pad, SDL_CONTROLLER_BUTTON_A);
+        require(g_capture_target == CaptureTarget::Controller, "A still selects after remapping gameplay A");
+        tap(pad, SDL_CONTROLLER_BUTTON_A);
+        expected.bindings.actions[int(N64Action::B)].bind_button(SDL_CONTROLLER_BUTTON_A);
+        require(settings_open() && same_settings(g_settings, expected),
+                "The B row assigns A independently, without moving any other action");
+        tap(pad, SDL_CONTROLLER_BUTTON_DPAD_UP);
+        require(help_title() == "A button", "Return to the remapped A row");
+    }
+    frame(6);
+    require(same_settings(g_saved_settings, expected), "Game bindings autosave while the overlay is open");
     screenshot("settings-controls.bmp");
     for (int i = 0; i < 17; ++i) tap(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
     {
@@ -355,7 +337,7 @@ int main(int argc, char** argv) {
     }
     // Navigate back up after scrolling through the bindings. The first
     // control must bring its section heading back into view as well.
-    for (int i = 0; i < 22; ++i) tap(pad, SDL_CONTROLLER_BUTTON_DPAD_UP);
+    for (int i = 0; i < 21; ++i) tap(pad, SDL_CONTROLLER_BUTTON_DPAD_UP);
     require(help_title() == "Active controller", "Navigation returns to the first controller setting");
     require(ImGui::GetCurrentContext()->NavWindow->Scroll.y == 0, "Controller heading is fully visible on return");
     screenshot("settings-return-top.bmp");
@@ -439,9 +421,20 @@ int main(int argc, char** argv) {
     g_settings = YoshiSettings{};
     settings_load(g_settings_path);
     require(std::fabs(g_settings.volume - savedVolume) < .001f &&
-            g_settings.bindings.actions[0].btn == SDL_CONTROLLER_BUTTON_X, "Volume and rebinding persist");
-
-    require(g_settings.reversed_ab.contains(pad_key) == reversed_pad, "Menu order persists by device");
+            g_settings.bindings.actions[int(N64Action::A)].btn == jump &&
+            g_settings.bindings.actions[int(N64Action::B)].btn == expected.bindings.actions[int(N64Action::B)].btn,
+            "Both gameplay bindings and volume persist");
+    // Poll the virtual SDL pad through the same binding evaluator used by the game.
+    auto gameplay = [&](SDL_GameControllerButton which) {
+        button(pad, which, true);
+        const auto state = input::sample_controller(g_settings.bindings, controllers.state());
+        button(pad, which, false);
+        return state.buttons;
+    };
+    require(gameplay(jump) == 0x8000, "The chosen controller button sends only N64 A");
+    require(gameplay(remap_test ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_X) == 0x4000,
+            "The selected gameplay B button sends only N64 B");
+    require(!settings_open(), "Gameplay A and B do not reopen settings");
     open_page(Page::Audio);
     frame();
     require(settings_open() && g_active == int(Page::Audio), "Audio menu opens the in-game Audio tab");
@@ -477,34 +470,26 @@ int main(int argc, char** argv) {
     tap(pad, SDL_CONTROLLER_BUTTON_B);
     require(!settings_open() && game_pause::is_paused(), "Closing settings preserves a manual pause");
 
-    if (reversed_pad) {
+    if (remap_test) {
         desc.name = "Second controller";
         const int second = SDL_JoystickAttachVirtualEx(&desc);
         require(second >= 0, "Attach second controller");
         auto* other = SDL_JoystickOpen(second);
         require(other != nullptr, "Open second controller");
         frame();
-        const auto other_key = overlay::device_key(input_controllers(), SDL_JoystickInstanceID(other));
-        require(!other_key.empty() && other_key != pad_key, "Independent controller keys");
-        input_select_controller(other_key);
+        const auto other_id = SDL_JoystickInstanceID(other);
+        for (const auto& device : input_controllers())
+            if (device.id == other_id) input_select_controller(device.key);
+        require(controllers.id() == other_id, "Select second controller");
+        tap(pad, SDL_CONTROLLER_BUTTON_BACK);
+        require(!settings_open(), "Unselected controller cannot open settings");
         tap(other, SDL_CONTROLLER_BUTTON_BACK);
         require(settings_open(), "Second pad opens settings");
         tap(other, SDL_CONTROLLER_BUTTON_B);
-        require(!settings_open(), "Second pad keeps its standard B button");
+        require(!settings_open(), "B backs out on the second controller too");
         input_select_controller(pad_key);
         SDL_JoystickClose(other);
         SDL_JoystickDetachVirtual(second);
-
-        open_page(Page::Controls);
-        frame();
-        tap(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
-        require(help_title() == "Reverse A/B", "Device settings are at the top of Controls");
-        tap(pad, SDL_CONTROLLER_BUTTON_A);
-        require(settings_open() && g_settings.reversed_ab.empty(), "Original pad can turn reversal off");
-        tap(pad, SDL_CONTROLLER_BUTTON_A); // Printed A now sends the standard Back action.
-        require(!settings_open(), "Standard order takes effect immediately");
-        settings_load(g_settings_path);
-        require(g_settings.reversed_ab.empty(), "Turning off reversal persists");
     }
     tap(pad, SDL_CONTROLLER_BUTTON_BACK);
     button(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN, true);

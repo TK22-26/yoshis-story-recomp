@@ -238,4 +238,10 @@ if(BUILD_TESTING)
         add_dependencies(controller_devices_test yoshi_windows_dlls)
     endif()
     add_test(NAME controller_devices COMMAND controller_devices_test)
+    if(WIN32)
+        # Virtual-pad tests must not open the player's connected controllers.
+        set_property(TEST controller_devices settings_window settings_window_remap
+            APPEND PROPERTY ENVIRONMENT SDL_JOYSTICK_HIDAPI=0 SDL_JOYSTICK_RAWINPUT=0
+                SDL_XINPUT_ENABLED=0 SDL_DIRECTINPUT_ENABLED=0 SDL_JOYSTICK_WGI=0)
+    endif()
 endif()
