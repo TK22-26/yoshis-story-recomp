@@ -16,7 +16,7 @@ void detach(RT64::Application& app);
 
 #ifndef _WIN32
 // Linux builds the inspector frame after updateScreen(). On Windows the
-// SDL thread draws both settings views from process_actions().
+// SDL thread draws the menu bar and settings from process_actions().
 void draw(RT64::Application& app);
 #endif
 

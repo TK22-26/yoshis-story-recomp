@@ -13,18 +13,6 @@
 
 namespace ui_images {
 namespace {
-SDL_Texture* texture(SDL_Renderer* renderer, unsigned char* rgba, int width, int height) {
-    if (!rgba || width <= 0 || height <= 0) return nullptr;
-    auto* surface = SDL_CreateRGBSurfaceWithFormatFrom(rgba, width, height, 32, width * 4, SDL_PIXELFORMAT_RGBA32);
-    if (!surface) return nullptr;
-    auto* result = SDL_CreateTextureFromSurface(renderer, surface);
-    SDL_FreeSurface(surface);
-    if (result) {
-        SDL_SetTextureBlendMode(result, SDL_BLENDMODE_BLEND);
-        SDL_SetTextureScaleMode(result, SDL_ScaleModeLinear);
-    }
-    return result;
-}
 struct Pixels { int width = 0, height = 0; std::vector<unsigned char> rgba; };
 template<size_t N>
 Pixels rasterize_svg(const unsigned char (&data)[N], float width) {
@@ -46,34 +34,7 @@ Pixels rasterize_svg(const unsigned char (&data)[N], float width) {
     nsvgDelete(document);
     return result;
 }
-template<size_t N>
-SDL_Texture* svg(SDL_Renderer* renderer, const unsigned char (&data)[N], float width) {
-    auto pixels = rasterize_svg(data, width);
-    return texture(renderer, pixels.rgba.data(), pixels.width, pixels.height);
-}
 } // namespace
-void Textures::clear() {
-    for (auto** image : {&egg, &github, &xbox, &playstation}) {
-        SDL_DestroyTexture(*image);
-        *image = nullptr;
-    }
-    loaded_scale = 0;
-}
-void Textures::load(SDL_Renderer* renderer, float density) {
-    clear();
-    int w = 0, h = 0, components = 0;
-    auto* pixels = stbi_load_from_memory(egg_png, sizeof(egg_png), &w, &h, &components, 4);
-    egg = texture(renderer, pixels, w, h);
-    stbi_image_free(pixels);
-    // Rasterize the vectors above their display resolution for smooth edges
-    // at fractional DPI. Recreate them on monitor/DPI changes.
-    github = svg(renderer, github_svg, 64 * density);
-    xbox = svg(renderer, xbox_svg, 160 * density);
-    playstation = svg(renderer, playstation_svg, 160 * density);
-    loaded_scale = density;
-    if (!egg || !github || !xbox || !playstation)
-        SDL_Log("Could not load one or more embedded settings images: %s", SDL_GetError());
-}
 
 void AtlasImages::load(ImFontAtlas* atlas, float density) {
     Pixels images[4];

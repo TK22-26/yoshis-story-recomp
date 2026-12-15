@@ -733,7 +733,7 @@ public:
             app->updateScreen();
         }
 #ifndef _WIN32
-        // Windows switches between two ImGui contexts on the SDL thread.
+        // Windows builds the ImGui frame on the SDL thread.
         overlay::draw(*app);
 #endif
     }
@@ -858,8 +858,7 @@ static void update_gfx(void*) {
         }
     }
 #ifdef _WIN32
-    // SDL owns the desktop dialog and the game window. Build their frames
-    // after processing input so they share the same pause and device state.
+    // Build the menu bar or settings after SDL input and device changes.
     overlay::process_actions();
 #else
     // Closing settings must preserve a pause requested by the player.

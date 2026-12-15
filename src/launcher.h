@@ -76,7 +76,7 @@ void input_select_controller(const std::string& key);
 void request_window_mode(WindowMode mode);
 
 #ifdef _WIN32
-// The desktop settings view runs on the same thread as SDL's live device.
+// The settings overlay runs on the same thread as SDL's live device.
 const char* input_current_controller_name();
 SDL_GameControllerType input_current_controller_type();
 #endif

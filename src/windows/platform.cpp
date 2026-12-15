@@ -108,21 +108,6 @@ float window_scale(SDL_Window* window) {
     return 1.0f;
 }
 
-void set_dialog_owner(SDL_Window* dialog, SDL_Window* parent) {
-    SDL_SysWMinfo child{}, owner{};
-    SDL_VERSION(&child.version);
-    SDL_VERSION(&owner.version);
-    if (SDL_GetWindowWMInfo(dialog, &child) && SDL_GetWindowWMInfo(parent, &owner))
-        SetWindowLongPtrW(child.info.win.window, GWLP_HWNDPARENT,
-            reinterpret_cast<LONG_PTR>(owner.info.win.window));
-}
-
-void enable_window(SDL_Window* window, bool enabled) {
-    SDL_SysWMinfo info{};
-    SDL_VERSION(&info.version);
-    if (SDL_GetWindowWMInfo(window, &info)) EnableWindow(info.info.win.window, enabled);
-}
-
 void apply_window_chrome(SDL_Window* window) {
     SDL_SysWMinfo info{};
     SDL_VERSION(&info.version);

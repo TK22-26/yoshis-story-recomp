@@ -5,7 +5,7 @@
 #include <SDL.h>
 namespace ui_images { struct AtlasImage; }
 
-// Drawing primitives shared by the overlay and desktop settings window.
+// Drawing primitives for the in-game settings overlay.
 // All coordinates are device-independent pixels. Fonts come from the OS.
 namespace settings_ui {
 constexpr ImU32 Background = IM_COL32(13, 19, 15, 255);
@@ -24,7 +24,7 @@ constexpr ImU32 Warning = IM_COL32(230, 194, 60, 255);
 constexpr ImU32 DarkText = IM_COL32(14, 26, 10, 255);
 
 struct Fonts {
-    ImFont *body = nullptr, *detail = nullptr, *label = nullptr, *title = nullptr, *number = nullptr;
+    ImFont *body = nullptr, *detail = nullptr, *label = nullptr, *title = nullptr, *heading = nullptr;
     ImFont *glyph = nullptr, *shoulder = nullptr;
     float loaded_scale = 0;
     void load(float density);
@@ -37,23 +37,37 @@ ImVec2 px(float x, float y);
 void at(float x, float y);
 float width();
 float height();
-enum class Type { Body, Small, Label, Title, Number, Glyph, Shoulder };
+enum class Type { Body, Small, Label, Title, Heading, Glyph, Shoulder };
 void text(float x, float y, const char *value, ImU32 color = Text, Type type = Type::Body);
 void text_right(float right, float y, const char *value, ImU32 color = Muted, Type type = Type::Small);
 float paragraph(float x, float y, float wrap, const char *value, ImU32 color = Muted);
 void caption(float x, float y, const char *value, ImU32 color = Muted);
 void line(float x, float y, float w);
-void badge(float right, float y, const char *value);
-void begin_card(const char *id, float x, float y, float w, float h);
-void end_card();
+// Help text comes from the same row as the setting. All strings have static lifetime.
+struct Help {
+    const char* title = nullptr;
+    const char* text = nullptr;
+    const char* tip = nullptr;
+};
+
+struct List {
+    Help& help;
+    float w, stride;
+    float y = 0;
+    int priority = 0;
+
+    void section(const char* name);
+    void describe(Help item, bool hovered = false, bool active = false);
+    bool choice(const char* id, Help item, int& value, const char* const* options, int count,
+                const char* preview = nullptr, bool enabled = true);
+    bool toggle(const char* id, Help item, bool& value, bool enabled = true);
+    bool range(const char* id, Help item, float& value, float maximum, float step, const char* format);
+};
+void panel(float header, float footer);
+void details(float x, float y, float w, float h, const Help& help);
 bool button(const char *id, const char *label, float x, float y, float w, float h = 40, bool primary = false,
             bool listening = false);
 bool segments(const char *id, float x, float y, float w, const char *const *labels, int count, int &selected);
-bool combo(const char *id, float x, float y, float w, int &selected, const char *const *labels, int count,
-           const char* preview = nullptr, Type type = Type::Body);
-bool slider(const char *id, float x, float y, float w, float h, float &value, float min, float max);
-bool toggle(const char *id, float x, float y, bool &value, bool warning = false);
-void image(SDL_Texture* texture, float x, float y, float w, float h);
 void image(const ui_images::AtlasImage& texture, float x, float y, float w, float h);
 void status(float x, float y, const char* label, bool connected);
 void gamepad(float x, float y, float size);

@@ -3,18 +3,19 @@
 #include "ui_images.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace settings_ui {
 namespace {
 float density = 1;
 Fonts *active_fonts = nullptr;
-float font_size(ImFont* f) { return f->FontSize * ImGui::GetIO().FontGlobalScale; }
+float font_size(const ImFont* f) { return f->FontSize * ImGui::GetIO().FontGlobalScale; }
 bool focus_next = false;
 void focus_control() {
     if (focus_next && !(ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled)) {
         ImGui::SetKeyboardFocusHere();
-        // ImGui otherwise ignores the first confirm in a new desktop window
+        // ImGui otherwise ignores the first confirm in a new tab
         // until a directional input has made the focused item visible.
         ImGui::NavRestoreHighlightAfterMove();
         focus_next = false;
@@ -30,8 +31,8 @@ ImFont *font(Type type) {
         return active_fonts->label;
     case Type::Title:
         return active_fonts->title;
-    case Type::Number:
-        return active_fonts->number;
+    case Type::Heading:
+        return active_fonts->heading;
     case Type::Glyph:
         return active_fonts->glyph;
     case Type::Shoulder:
@@ -119,14 +120,13 @@ void shoulder_glyph(bool trigger, bool left, bool ps, float x, float y, float si
 void Fonts::load(float value) {
     loaded_scale = value;
     value *= 2724.0f / 2048.0f; // Segoe UI em size, matching the desktop menu.
-    body = ui::add_font(std::round(14 * value));
-    detail = ui::add_font(std::round(12 * value));
-    label = ui::add_font(std::round(14 * value), true);
-    // The two largest fonts only draw fixed headings and volume digits.
+    body = ui::add_font(std::round(16 * value));
+    detail = ui::add_font(std::round(14 * value));
+    label = ui::add_font(std::round(16 * value), true);
+    // Titles and row names only use fixed ASCII strings.
     static constexpr ImWchar title_chars[] = {0x20, 0x7e, 0};
-    static constexpr ImWchar number_chars[] = {0x20, 0x3f, 0};
-    title = ui::add_font(std::round(32 * value), true, title_chars);
-    number = ui::add_font(std::round(44 * value), true, number_chars);
+    title = ui::add_font(std::round(26 * value), true, title_chars);
+    heading = ui::add_font(std::round(21 * value), true, title_chars);
     glyph = ui::add_font(std::round(11 * value), true);
     shoulder = ui::add_font(std::round(8 * value), true);
 }
@@ -208,18 +208,191 @@ void caption(float x, float y, const char *value, ImU32 color) {
 void line(float x, float y, float w) {
     ImGui::GetWindowDrawList()->AddLine(point(x, y), point(x + w, y), ink(Border), density);
 }
-void badge(float right, float y, const char *value) {
-    auto *f = font(Type::Small);
-    float w = f->CalcTextSizeA(font_size(f), FLT_MAX, 0, value).x / density + 16;
-    rounded(right - w, y, w, 24, IM_COL32(10, 16, 12, 255), Border, 6);
-    centered(right - w, y, w, 24, value, AccentText, Type::Small);
+void List::section(const char* name) {
+    caption(4, y + 4, name, Accent);
+    y += 25;
 }
-void begin_card(const char *id, float x, float y, float w, float h) {
+
+void List::describe(Help item, bool hovered, bool active) {
+    // Real pointer hover takes precedence over the previous keyboard focus.
+    // A dropdown or binding capture retains its description until dismissed.
+    const bool pointer = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride | ImGuiHoveredFlags_AllowWhenDisabled);
+    const int rank = active || ImGui::IsItemActive() ? 3 : hovered || pointer ? 2 : ImGui::IsItemFocused() ? 1 : 0;
+    if (rank > priority || !help.title) {
+        help = item;
+        priority = rank;
+    }
+}
+
+namespace {
+// D-pad and arrow keys can adjust the selected row without opening its picker.
+// When a picker or slider is active ImGui handles its own navigation.
+int horizontal_step() {
+    auto& ctx = *ImGui::GetCurrentContext();
+    if (!ImGui::IsItemFocused() || !ctx.NavMoveSubmitted || ImGui::IsAnyItemActive() ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+        return 0;
+    const int step = ctx.NavMoveDir == ImGuiDir_Left ? -1 : ctx.NavMoveDir == ImGuiDir_Right ? 1 : 0;
+    if (step) {
+        ImGui::NavMoveRequestCancel();
+        ImGui::NavRestoreHighlightAfterMove();
+    }
+    return step;
+}
+
+void row_title(float y, float height, const char* label, bool enabled = true) {
+    const float baseline = y + (height - font_size(font(Type::Label)) / density) / 2;
+    text(15, baseline, label, enabled ? Text : Muted, Type::Label);
+}
+
+void draw_value(float left, float right, float y, float h, const char* value, ImU32 color) {
+    // A long controller name must never run through the label or the arrow.
+    auto* f = font(Type::Body);
+    const float size = font_size(f);
+    const float length = f->CalcTextSizeA(size, FLT_MAX, 0, value).x / density;
+    const float top = y + (h - size / density) / 2;
+    if (length <= right - left) {
+        text(right - length, top, value, color);
+    } else {
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(point(left, y), point(right - 14, y + h), true);
+        text(left, top, value, color);
+        draw->PopClipRect();
+        text(right - 13, top, "...", color);
+    }
+}
+} // namespace
+
+bool List::choice(const char* id, Help item, int& value, const char* const* options, int count,
+                  const char* preview, bool enabled) {
+    const float h = stride - 5;
+    bool changed = false;
+    ImGui::BeginDisabled(!enabled);
+    at(0, y);
+    focus_control();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, px(12, (h - ImGui::GetFontSize() / density) / 2));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, px(8, 8));
+    ImGui::SetNextItemWidth(w * density);
+    ImGui::SetNextWindowSizeConstraints(px(w, 0), px(w, 300));
+    const bool open = ImGui::BeginCombo(id, "", ImGuiComboFlags_NoArrowButton);
+    if (open) {
+        for (int i = 0; i < count; ++i) {
+            ImGui::PushID(i);
+            if (ImGui::Selectable(options[i], value == i)) {
+                value = i;
+                changed = true;
+            }
+            if (value == i) ImGui::SetItemDefaultFocus();
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::PopStyleVar(2);
+    ImGui::EndDisabled();
+    describe(item, false, open);
+    const int step = enabled ? horizontal_step() : 0;
+    if (step && count > 1) {
+        value = value < 0 ? 0 : (value + count + step) % count;
+        changed = true;
+    }
+    row_title(y, h, item.title, enabled);
+    const char* label = preview && !changed ? preview : options[value];
+    draw_value(w * .44f, w - 38, y, h, label, enabled ? AccentText : Muted);
+    if (enabled) direction(open ? 0 : 1, w - 20, y + h / 2, 16, Accent);
+    y += stride;
+    return changed;
+}
+
+bool List::toggle(const char* id, Help item, bool& value, bool enabled) {
+    const float h = stride - 5;
+    ImGui::BeginDisabled(!enabled);
+    const bool pressed = button(id, "", 0, y, w, h);
+    ImGui::EndDisabled();
+    describe(item);
+    const int step = enabled ? horizontal_step() : 0;
+    const bool before = value;
+    if (pressed) value = !value;
+    if (step) value = step > 0;
+    row_title(y, h, item.title, enabled);
+    const float mid = y + h / 2;
+    draw_value(w / 2, w - 68, y, h, value ? "On" : "Off", value ? AccentText : Muted);
+    rounded(w - 56, mid - 11, 42, 22, value ? Accent : FieldBorder, 0, 11);
+    ImGui::GetWindowDrawList()->AddCircleFilled(point(w - (value ? 25 : 45), mid), 8 * density,
+                                                ink(value ? DarkText : Secondary), 20);
+    y += stride;
+    return value != before;
+}
+
+bool List::range(const char* id, Help item, float& value, float maximum, float step, const char* format) {
+    const float h = stride - 5;
+    const bool hover = ImGui::IsWindowHovered() && !ImGui::GetCurrentContext()->NavDisableMouseHover &&
+                       ImGui::IsMouseHoveringRect(point(0, y), point(w, y + h));
+    rounded(0, y, w, h, hover ? Hover : Field, Border, 9);
+    const float x = w * .4f;
+    const float before = value;
+    const int steps = int(std::round(maximum / step));
+    int position = int(std::round(value / step));
+    focus_control();
     at(x, y);
-    ImGui::BeginChild(id, px(w, h), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
-                                       ImGuiWindowFlags_NavFlattened);
+    ImGui::SetNextItemWidth((w - x - 76) * density);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, px(0, (h - ImGui::GetFontSize() / density) / 2));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+    for (auto color : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive,
+                       ImGuiCol_SliderGrab, ImGuiCol_SliderGrabActive, ImGuiCol_Text})
+        ImGui::PushStyleColor(color, ImVec4(0, 0, 0, 0));
+    // Match the saved precision even when gamepad navigation would advance
+    // a floating-point slider by less than one pixel or one dead-zone step.
+    const bool changed = ImGui::SliderInt(id, &position, 0, steps, "", ImGuiSliderFlags_NoInput);
+    ImGui::PopStyleColor(6);
+    ImGui::PopStyleVar(2);
+    const int delta = horizontal_step();
+    if (changed || delta) value = std::clamp(position + delta, 0, steps) * step;
+    const float left = x + 10, right = w - 86;
+    const float knob = left + (right - left) * std::clamp(value / maximum, 0.f, 1.f);
+    rounded(left, y + h / 2 - 3, right - left, 6, FieldBorder, 0, 3);
+    rounded(left, y + h / 2 - 3, knob - left, 6, Accent, 0, 3);
+    ImGui::GetWindowDrawList()->AddCircleFilled(point(knob, y + h / 2), 8 * density, ink(Accent), 24);
+    char formatted[24];
+    std::snprintf(formatted, sizeof(formatted), format, value);
+    describe(item, hover);
+    row_title(y, h, item.title);
+    draw_value(w - 76, w - 14, y, h, formatted, AccentText);
+    y += stride;
+    return before != value;
 }
-void end_card() { ImGui::EndChild(); }
+
+void panel(float header, float footer) {
+    auto* draw = ImGui::GetWindowDrawList();
+    const float w = width(), h = height(), radius = 15 * density;
+    draw->AddRectFilled(point(0, 0), point(w, header), Card, radius, ImDrawFlags_RoundCornersTop);
+    draw->AddRectFilled(point(0, header), point(w, footer), Background);
+    draw->AddRectFilled(point(0, footer), point(w, h), Card, radius, ImDrawFlags_RoundCornersBottom);
+    draw->AddRect(point(0, 0), point(w, h), FieldBorder, radius, 0, density);
+    line(0, header, w);
+    line(0, footer, w);
+}
+
+void details(float x, float y, float w, float h, const Help& help) {
+    if (!help.title) return;
+    const float wrap = w - 44;
+    const auto* body = font(Type::Body);
+    const float bodySize = font_size(body);
+    const float lines = body->CalcTextSizeA(bodySize, FLT_MAX, wrap * density, help.text).y / density;
+    const float tip = help.tip ? font(Type::Small)->CalcTextSizeA(font_size(font(Type::Small)), FLT_MAX,
+                                                                 wrap * density, help.tip).y / density : 0;
+    const float cardHeight = 84 + lines + (tip ? 30 + tip : 0);
+    y += std::max(0.f, (h - cardHeight) / 2);
+    rounded(x, y, w, cardHeight, Card, FieldBorder, 13);
+    rounded(x + 22, y + 19, 36, 3, Accent, 0, 1.5f);
+    text(x + 22, y + 28, help.title, Text, Type::Heading);
+    ImGui::GetWindowDrawList()->AddText(body, bodySize, point(x + 22, y + 63), ink(Secondary),
+                                        help.text, nullptr, wrap * density);
+    if (tip) {
+        line(x + 22, y + 78 + lines, wrap);
+        paragraph(x + 22, y + 93 + lines, wrap, help.tip, AccentText);
+    }
+}
+
 bool button(const char *id, const char *label, float x, float y, float w, float h, bool primary,
             bool listening) {
     at(x, y);
@@ -230,7 +403,10 @@ bool button(const char *id, const char *label, float x, float y, float w, float 
     ImGui::PushStyleColor(ImGuiCol_Border, rgba(primary ? Accent : listening ? Accent : FieldBorder));
     focus_control();
     const bool pressed = ImGui::Button("##button", px(w, h));
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->PushClipRect(point(x + 3, y), point(x + w - 3, y + h), true);
     centered(x, y, w, h, label, primary ? DarkText : listening ? AccentText : Text);
+    draw->PopClipRect();
     if (listening) {
         const float alpha = .45f + .35f * float(std::sin(ImGui::GetTime() * 5));
         auto pulse = rgba(Accent);
@@ -254,95 +430,22 @@ bool segments(const char *id, float x, float y, float w, const char *const *labe
         at(left, y + 3);
         ImGui::PushID(i);
         const bool on = selected == i;
-        ImGui::PushStyleColor(ImGuiCol_Button, rgba(on ? Selected : IM_COL32(0, 0, 0, 0)));
+        ImGui::PushStyleColor(ImGuiCol_Button, rgba(on ? Accent : IM_COL32(0, 0, 0, 0)));
         ImGui::PushStyleColor(ImGuiCol_Border, rgba(on ? Accent : IM_COL32(0, 0, 0, 0)));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, rgba(on ? AccentText : Hover));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, rgba(on ? Accent : Selected));
         focus_control();
         if (ImGui::Button("##segment", px(item, 36))) {
             selected = i;
             changed = true;
         }
-        centered(left, y + 3, item, 36, labels[i], on ? AccentText : Secondary, Type::Small);
-        ImGui::PopStyleColor(2);
+        centered(left, y + 3, item, 36, labels[i], on ? DarkText : Secondary, Type::Label);
+        ImGui::PopStyleColor(4);
         ImGui::PopID();
     }
     ImGui::PopStyleVar();
     ImGui::PopID();
     return changed;
-}
-bool combo(const char *id, float x, float y, float w, int &selected, const char *const *labels, int count,
-           const char* preview, Type type) {
-    focus_control();
-    at(x, y);
-    ImGui::PushFont(font(type));
-    ImGui::SetNextItemWidth(w * density);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, px(12, (40 - ImGui::GetFontSize() / density) / 2));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, px(6, 6));
-    ImGui::PushStyleColor(ImGuiCol_Border, rgba(FieldBorder));
-    bool changed = false;
-    if (preview) {
-        ImGui::SetNextWindowSizeConstraints(px(std::max(w, 240.f), 0), ImVec2(460 * density, FLT_MAX));
-        if (ImGui::BeginCombo(id, preview)) {
-            for (int i = 0; i < count; ++i) {
-                ImGui::PushID(i);
-                if (ImGui::Selectable(labels[i], selected == i)) { selected = i; changed = true; }
-                if (selected == i) ImGui::SetItemDefaultFocus();
-                ImGui::PopID();
-            }
-            ImGui::EndCombo();
-        }
-    } else changed = ImGui::Combo(id, &selected, labels, count);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(2);
-    ImGui::PopFont();
-    return changed;
-}
-bool slider(const char *id, float x, float y, float w, float h, float &value, float min, float max) {
-    focus_control();
-    at(x, y);
-    ImGui::SetNextItemWidth(w * density);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, px(0, (h - ImGui::GetFontSize() / density) / 2));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-    for (auto c : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive, ImGuiCol_SliderGrab,
-                   ImGuiCol_SliderGrabActive, ImGuiCol_Text})
-        ImGui::PushStyleColor(c, ImVec4(0, 0, 0, 0));
-    const bool changed = ImGui::SliderFloat(id, &value, min, max, "", ImGuiSliderFlags_NoInput);
-    ImGui::PopStyleColor(6);
-    ImGui::PopStyleVar(2);
-    const float left = x + 10, right = x + w - 10;
-    const float knob = left + (right - left) * std::clamp((value - min) / (max - min), 0.0f, 1.0f);
-    rounded(left, y + h / 2 - 3, right - left, 6, FieldBorder, 0, 3);
-    rounded(left, y + h / 2 - 3, std::max(0.0f, knob - left), 6, Accent, 0, 3);
-    ImGui::GetWindowDrawList()->AddCircleFilled(point(knob, y + h / 2), 8 * density, ink(Accent), 24);
-    return changed;
-}
-bool toggle(const char *id, float x, float y, bool &value, bool warning) {
-    focus_control();
-    at(x, y);
-    ImGui::PushID(id);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 15 * density);
-    ImGui::PushStyleColor(ImGuiCol_Button,
-                          rgba(value ? (warning ? Warning : Accent) : IM_COL32(27, 39, 30, 255)));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, rgba(value ? (warning ? Warning : AccentText) : Hover));
-    const bool changed = ImGui::Button("##switch", px(52, 30));
-    if (changed)
-        value = !value;
-    ImGui::GetWindowDrawList()->AddCircleFilled(point(x + (value ? 37 : 15), y + 15), 11 * density,
-                                                ink(value ? DarkText : Muted), 24);
-    ImGui::PopStyleColor(2);
-    ImGui::PopStyleVar();
-    ImGui::PopID();
-    return changed;
-}
-void image(SDL_Texture* texture, float x, float y, float w, float h) {
-    if (!texture) return;
-    int iw = 0, ih = 0;
-    if (SDL_QueryTexture(texture, nullptr, nullptr, &iw, &ih) != 0 || iw <= 0 || ih <= 0) return;
-    const float fit = std::min(w / iw, h / ih);
-    const float dw = iw * fit, dh = ih * fit;
-    x += (w - dw) / 2;
-    y += (h - dh) / 2;
-    ImGui::GetWindowDrawList()->AddImage((ImTextureID)texture, point(x, y), point(x + dw, y + dh),
-                                        ImVec2(0, 0), ImVec2(1, 1), ink(IM_COL32_WHITE));
 }
 void image(const ui_images::AtlasImage& image, float x, float y, float w, float h) {
     if (image.rect < 0 || image.width <= 0 || image.height <= 0) return;
