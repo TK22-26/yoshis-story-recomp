@@ -246,7 +246,7 @@ void draw_controls_tab(sw::List& list) {
                                  padX + (cellW - 26) / 2, y + 5);
         }
         ImGui::PopID();
-        y += 36;
+        y += 30 + sw::row_gap(6);
     }
     if (sw::button("##reset", "Reset controls to defaults", 0, y + 10, table, 40)) {
         input_bindings_reset_defaults(g_settings.bindings);
@@ -350,25 +350,29 @@ void draw_about_tab(sw::List& list) {
     list.section("YOSHI'S STORY RECOMP");
     sw::text(4, list.y, "Native Windows x64 build", sw::Secondary);
     list.y += 42;
-    const char* labels[] = {"Project", "Windows fork", "RT64 renderer", "N64ModernRuntime"};
-    constexpr const char* links[] = {"https://github.com/damobeanrod/yoshis-story-recomp",
-                           "https://github.com/TK22-26/yoshis-story-recomp",
-                           "https://github.com/rt64/rt64", "https://github.com/N64Recomp/N64ModernRuntime"};
-    const char* descriptions[] = {
-        "Visit the main project on GitHub for downloads, documentation and issue reports.",
-        "See the original Windows work and ongoing contributions on GitHub.",
-        "RT64 draws the game and its menus using Direct3D 12 or Vulkan on Windows.",
-        "N64ModernRuntime provides the runtime for the recompiled game."};
+    struct Project {
+        const char* name;
+        const char* url;
+        const char* description;
+    };
+    constexpr Project projects[] = {
+        {"Project", "https://github.com/damobeanrod/yoshis-story-recomp",
+         "Visit the main project on GitHub for downloads, documentation and issue reports."},
+        {"RT64 renderer", "https://github.com/rt64/rt64",
+         "RT64 draws the game and its menus using Direct3D 12 or Vulkan on Windows."},
+        {"N64ModernRuntime", "https://github.com/N64Recomp/N64ModernRuntime",
+         "N64ModernRuntime provides the runtime for the recompiled game."},
+    };
     list.section("PROJECTS");
-    for (int i = 0; i < IM_ARRAYSIZE(labels); ++i) {
+    for (const auto& project : projects) {
         const float y = list.y;
-        if (sw::button(labels[i], "", 0, y, list.w, 58)) SDL_OpenURL(links[i]);
-        list.describe({labels[i], descriptions[i], "Opens GitHub in your browser."});
+        if (sw::button(project.name, "", 0, y, list.w, 58)) SDL_OpenURL(project.url);
+        list.describe({project.name, project.description, "Opens GitHub in your browser."});
         sw::image(g_overlay_images.github, 15, y + 16, 26, 26);
-        sw::text(55, y + 6, labels[i], sw::Text, sw::Type::Label);
-        sw::text(55, y + 31, links[i] + sizeof("https://") - 1, sw::Muted, sw::Type::Small);
+        sw::text(55, y + 6, project.name, sw::Text, sw::Type::Label);
+        sw::text(55, y + 31, project.url + sizeof("https://") - 1, sw::Muted, sw::Type::Small);
         sw::external_arrow(list.w - 28, y + 24);
-        list.y += 65;
+        list.y += 58 + sw::row_gap(7);
     }
     if (sw::button("##about-details", "Credits & shortcuts", 0, list.y + 10, list.w, 44))
         g_about_details = true;
@@ -381,7 +385,6 @@ void draw_about_details() {
     ImGui::TextDisabled("Native static recompilation using N64Recomp + RT64");
     ImGui::Spacing();
     ImGui::BulletText("Project: github.com/damobeanrod/yoshis-story-recomp");
-    ImGui::BulletText("Windows fork: github.com/TK22-26/yoshis-story-recomp");
     ImGui::BulletText("RT64 submodule: github.com/rt64/rt64");
     ImGui::BulletText("N64ModernRuntime: github.com/N64Recomp/N64ModernRuntime");
     ImGui::Spacing();
@@ -666,6 +669,13 @@ void draw_settings_contents() {
         if (focus) ImGui::SetNextWindowScroll(ImVec2(0, 0));
         ImGui::BeginChild("##rows", sw::px(leftW, bodyH), false,
                           ImGuiWindowFlags_NavFlattened | ImGuiWindowFlags_NoBackground);
+        // Full-width rows start at the left clip edge. Leave room in the
+        // existing gutter for ImGui's 4 px focus outline and anti-aliasing.
+        // Otherwise ImGui clips all four sides to the outline's own bounds.
+        const auto* draw = ImGui::GetWindowDrawList();
+        auto clipMin = draw->GetClipRectMin();
+        clipMin.x -= sw::FocusMarginPixels;
+        ImGui::PushClipRect(clipMin, draw->GetClipRectMax(), false);
         if (focus) sw::focus_next_control();
         const float stride = std::clamp((bodyH - 85) / 8, 43.f, 54.f);
         sw::List list{g_help, leftW - 17, stride, 4};
@@ -676,6 +686,7 @@ void draw_settings_contents() {
         case Page::About:    draw_about_tab(list); break;
         default: break;
         }
+        ImGui::PopClipRect();
         ImGui::EndChild();
 
         const float rightX = 18 + leftW + 16, rightW = w - rightX - 22;

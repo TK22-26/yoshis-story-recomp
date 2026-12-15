@@ -108,6 +108,21 @@ static ImGuiID focused() {
     ScopedContext context(g_game_context);
     return ImGui::GetCurrentContext()->NavId;
 }
+static void check_row_outline() {
+    const auto* window = ImGui::GetCurrentContext()->NavWindow;
+    require(window != nullptr, "Focused settings list exists");
+    const auto& rect = window->NavRectRel[ImGuiNavLayer_Main];
+    // A clip right on the edge of the 4 px focus ring loses the outer pixels
+    // of the stroke when a renderer rounds its scissor to whole pixels.
+    for (const auto& cmd : window->DrawList->CmdBuffer) {
+        if (cmd.ElemCount && cmd.ClipRect.x <= window->Pos.x + rect.Min.x - 5 &&
+            cmd.ClipRect.y <= window->Pos.y + rect.Min.y - 5 &&
+            cmd.ClipRect.z >= window->Pos.x + rect.Max.x + 5 &&
+            cmd.ClipRect.w >= window->Pos.y + rect.Max.y + 5)
+            return;
+    }
+    require(false, "The focused row has room for the full outline on every side");
+}
 static void screenshot(const char* name) {
     if (!SDL_getenv("YOSHI_TEST_SCREENSHOTS")) return;
     auto* renderer = game_renderer;
@@ -234,12 +249,15 @@ int main(int argc, char** argv) {
     }
     const auto initialFocus = focused();
     require(help_title() == "Window mode", "First description matches the focused Video setting");
+    check_row_outline();
     screenshot("settings-video.bmp");
     SDL_SetWindowSize(g_sdl_window, 640, 480);
     frame();
     require(g_overlay_size.x <= 640 && g_overlay_size.y <= 480 &&
             ImGui::GetCurrentContext()->NavWindow->ScrollMax.x == 0,
             "Small windows fit both columns without horizontal scrolling");
+    check_row_outline();
+    require(sw::row_gap(5) * sw::scale() >= 5.99f, "Adjacent rows leave space for the focus ring");
     screenshot("settings-640.bmp");
     SDL_SetWindowSize(g_sdl_window, 1040, 800);
     frame();
@@ -349,8 +367,10 @@ int main(int argc, char** argv) {
     tap(pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
     require(g_active == int(Page::About), "RB opens About");
     screenshot("settings-about.bmp");
-    for (int i = 0; i < 4; ++i) tap(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
-    require(help_title() == "Credits & shortcuts", "Credits are reachable without opening an external link");
+    for (const char* title : {"RT64 renderer", "N64ModernRuntime", "Credits & shortcuts"}) {
+        tap(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+        require(help_title() == title, "About shows the three projects followed by credits");
+    }
     tap(pad, SDL_CONTROLLER_BUTTON_A);
     require(g_about_details, "A opens credits");
     for (int i = 0; i < 4; ++i) tap(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
@@ -361,7 +381,6 @@ int main(int argc, char** argv) {
     tap(pad, SDL_CONTROLLER_BUTTON_B);
     require(!g_about_details && settings_open(), "B returns from credits to About");
     for (int i = 0; i < 4; ++i) tap(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
-    tap(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN);
     {
         ScopedContext context(g_game_context);
         auto* root = ImGui::FindWindowByName("##native-settings");

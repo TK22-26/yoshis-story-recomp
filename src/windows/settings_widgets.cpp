@@ -135,6 +135,10 @@ ImVec2 px(float x, float y) { return ImVec2(x * density, y * density); }
 void at(float x, float y) { ImGui::SetCursorPos(px(x, y)); }
 float width() { return ImGui::GetWindowWidth() / density; }
 float height() { return ImGui::GetWindowHeight() / density; }
+float row_gap(float usual) {
+    // Cap the inset in very small or minimized windows to keep control heights positive.
+    return std::clamp(FocusMarginPixels / density, usual, 12.f);
+}
 void begin_frame(float value, Fonts &fonts) {
     focus_next = false;
     density = value;
@@ -275,7 +279,7 @@ void draw_value(float left, float right, float y, float h, const char* value, Im
 
 bool List::choice(const char* id, Help item, int& value, const char* const* options, int count,
                   const char* preview, bool enabled) {
-    const float h = stride - 5;
+    const float h = stride - row_gap(5);
     bool changed = false;
     ImGui::BeginDisabled(!enabled);
     at(0, y);
@@ -314,7 +318,7 @@ bool List::choice(const char* id, Help item, int& value, const char* const* opti
 }
 
 bool List::toggle(const char* id, Help item, bool& value, bool enabled) {
-    const float h = stride - 5;
+    const float h = stride - row_gap(5);
     ImGui::BeginDisabled(!enabled);
     const bool pressed = button(id, "", 0, y, w, h);
     ImGui::EndDisabled();
@@ -334,7 +338,7 @@ bool List::toggle(const char* id, Help item, bool& value, bool enabled) {
 }
 
 bool List::range(const char* id, Help item, float& value, float maximum, float step, const char* format) {
-    const float h = stride - 5;
+    const float h = stride - row_gap(5);
     const bool hover = ImGui::IsWindowHovered() && !ImGui::GetCurrentContext()->NavDisableMouseHover &&
                        ImGui::IsMouseHoveringRect(point(0, y), point(w, y + h));
     rounded(0, y, w, h, hover ? Hover : Field, Border, 9);

@@ -37,6 +37,9 @@ ImVec2 px(float x, float y);
 void at(float x, float y);
 float width();
 float height();
+// ImGui expands its focus ring in screen pixels even when the UI scales down.
+constexpr float FocusMarginPixels = 6.f;
+float row_gap(float usual);
 enum class Type { Body, Small, Label, Title, Heading, Glyph, Shoulder };
 void text(float x, float y, const char *value, ImU32 color = Text, Type type = Type::Body);
 void text_right(float right, float y, const char *value, ImU32 color = Muted, Type type = Type::Small);
