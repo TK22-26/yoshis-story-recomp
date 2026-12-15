@@ -64,7 +64,7 @@ struct List {
     bool range(const char* id, Help item, float& value, float maximum, float step, const char* format);
 };
 void panel(float header, float footer);
-void details(float x, float y, float w, float h, const Help& help);
+void details(float x, float y, float w, float h, const Help& help, bool topAligned);
 bool button(const char *id, const char *label, float x, float y, float w, float h = 40, bool primary = false,
             bool listening = false);
 bool segments(const char *id, float x, float y, float w, const char *const *labels, int count, int &selected);

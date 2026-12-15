@@ -214,6 +214,16 @@ void List::section(const char* name) {
 }
 
 void List::describe(Help item, bool hovered, bool active) {
+    // ImGui normally reveals only the focused control. Keep room for the
+    // section caption above it when navigating back up. Run once per focus
+    // change so wheel scrolling never fights a stationary selection.
+    const auto moved = ImGui::GetCurrentContext()->NavJustMovedToId;
+    if (moved && moved == ImGui::GetItemID() && ImGui::IsItemFocused()) {
+        const float gap = ImGui::GetItemRectMin().y - ImGui::GetWindowPos().y;
+        const float margin = 36 * density; // Tallest mapping caption plus its inset.
+        if (gap < margin)
+            ImGui::SetScrollY(std::max(0.f, ImGui::GetScrollY() + gap - margin));
+    }
     // Real pointer hover takes precedence over the previous keyboard focus.
     // A dropdown or binding capture retains its description until dismissed.
     const bool pointer = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride | ImGuiHoveredFlags_AllowWhenDisabled);
@@ -372,7 +382,7 @@ void panel(float header, float footer) {
     line(0, footer, w);
 }
 
-void details(float x, float y, float w, float h, const Help& help) {
+void details(float x, float y, float w, float h, const Help& help, bool topAligned) {
     if (!help.title) return;
     const float wrap = w - 44;
     const auto* body = font(Type::Body);
@@ -381,7 +391,7 @@ void details(float x, float y, float w, float h, const Help& help) {
     const float tip = help.tip ? font(Type::Small)->CalcTextSizeA(font_size(font(Type::Small)), FLT_MAX,
                                                                  wrap * density, help.tip).y / density : 0;
     const float cardHeight = 84 + lines + (tip ? 30 + tip : 0);
-    y += std::max(0.f, (h - cardHeight) / 2);
+    if (!topAligned) y += std::max(0.f, (h - cardHeight) / 2);
     rounded(x, y, w, cardHeight, Card, FieldBorder, 13);
     rounded(x + 22, y + 19, 36, 3, Accent, 0, 1.5f);
     text(x + 22, y + 28, help.title, Text, Type::Heading);

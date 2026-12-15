@@ -257,7 +257,6 @@ void draw_controls_tab(sw::List& list) {
 }
 
 void draw_audio_tab(sw::List& list) {
-    list.y = (sw::height() - 25 - 2 * list.stride) / 2;
     list.section("GAME AUDIO");
     float volume = audio_get_volume() * 100;
     if (list.range("##volume", {"Master volume",
@@ -692,7 +691,7 @@ void draw_settings_contents() {
             sw::paragraph(rightX + 84, y + 22, rightW - 88, device ? device : "Keyboard available", sw::Text);
         }
         const float inset = controls ? 100.f : 0.f;
-        sw::details(rightX, header + 10 + inset, rightW, bodyH - inset, g_help);
+        sw::details(rightX, header + 10 + inset, rightW, bodyH - inset, g_help, Page(g_active) == Page::Audio);
     }
     ImGui::PopID();
 

@@ -335,6 +335,12 @@ int main(int argc, char** argv) {
         require(window && window->Scroll.y > 0, "Controller navigation scrolls the full binding list");
         require(ImGui::FindWindowByName("##native-settings")->Scroll.y == 0, "Header stays fixed during navigation");
     }
+    // Navigate back up after scrolling through the bindings. The first
+    // control must bring its section heading back into view as well.
+    for (int i = 0; i < 22; ++i) tap(pad, SDL_CONTROLLER_BUTTON_DPAD_UP);
+    require(help_title() == "Active controller", "Navigation returns to the first controller setting");
+    require(ImGui::GetCurrentContext()->NavWindow->Scroll.y == 0, "Controller heading is fully visible on return");
+    screenshot("settings-return-top.bmp");
     SDL_SetWindowSize(g_sdl_window, 760, 560);
     frame();
     screenshot("settings-small.bmp");
@@ -533,9 +539,9 @@ int main(int argc, char** argv) {
     require(g_active == int(Page::Audio) && help_title() == "Master volume",
             "Clicking a tab changes the list and description");
     const bool beforeMute = g_settings.muted;
-    point_at(126, 456, true);
+    point_at(126, 274, true);
     require(g_settings.muted != beforeMute && help_title() == "Mute", "Clicking a switch label changes its value");
-    point_at(126, 456, true);
+    point_at(126, 274, true);
     require(g_settings.muted == beforeMute, "Second click restores mute");
     point_at(910, 720, true);
     require(!settings_open() && !game_pause::is_paused(), "Return to game closes the overlay");
