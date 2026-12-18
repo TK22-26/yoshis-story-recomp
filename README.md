@@ -1,14 +1,32 @@
 # Yoshi's Story Recomp
 
+> [!IMPORTANT]
+> **Windows support has moved upstream.**
+>
+> [Download the latest Windows or Linux release](https://github.com/damobeanrod/yoshis-story-recomp/releases/latest) · [Windows setup guide](https://github.com/damobeanrod/yoshis-story-recomp/blob/main/docs/windows.md)
+>
+> New Windows builds are now published alongside Linux releases in
+> [damobeanrod's original project](https://github.com/damobeanrod/yoshis-story-recomp).
+> I'll continue helping with Windows development, testing, and releases there.
+>
+> **Upgrading from this fork?** Extract the new Windows ZIP into a separate folder,
+> then copy your existing `data/` folder next to `yoshis_story_recomp.exe` to keep
+> your ROM, saves, and settings.
+
+## About this fork
+
+This fork stays open for development and pull requests. The documentation
+below covers **1.0.2**, the last standalone Windows release published here.
+
 [![Windows checks](https://github.com/TK22-26/yoshis-story-recomp/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/TK22-26/yoshis-story-recomp/actions/workflows/windows.yml)
 
-A native **Windows x64** recompilation of Yoshi's Story for Nintendo 64.
-**Version 1.0.2 supports the original USA ROM.** Open the app, select your ROM
-in the native file picker, and play. No developer tools or first-run compilation
-are needed. Start + Back opens the controller settings overlay inside the game.
+This native **Windows x64** port of Yoshi's Story supports the original USA ROM.
+Open the app, select your ROM in the native file picker, and play. No developer
+tools or first-run compilation are needed. Start + Back opens the controller
+settings overlay inside the game.
 
-[Windows downloads](https://github.com/TK22-26/yoshis-story-recomp/releases) |
-[Install and play](#getting-started-on-windows) | [Controls](#controls) |
+[Previous Windows releases](https://github.com/TK22-26/yoshis-story-recomp/releases) |
+[Install 1.0.2](#getting-started-on-windows) | [Controls](#controls) |
 [Changelog](CHANGELOG.md) | [Release verification and limits](https://github.com/TK22-26/yoshis-story-recomp/blob/main/docs/releases/1.0.2.md)
 
 This is TK22-26's Windows fork of
@@ -70,8 +88,10 @@ retested.
 
 ## Getting started on Windows
 
-1. Download `Yoshis-Story-1.0.2-windows-x64.zip` from the
-   [releases page](https://github.com/TK22-26/yoshis-story-recomp/releases).
+For the current version, follow the [Windows setup guide](https://github.com/damobeanrod/yoshis-story-recomp/blob/main/docs/windows.md).
+
+1. For the older standalone build, download `Yoshis-Story-1.0.2-windows-x64.zip`
+   from the [1.0.2 release page](https://github.com/TK22-26/yoshis-story-recomp/releases/tag/windows-v1.0.2).
 2. Extract the entire ZIP into a writable folder. Keep all DLLs beside
    `yoshis_story_recomp.exe`.
 3. Open `yoshis_story_recomp.exe`. Select your own USA ROM in the Windows file
